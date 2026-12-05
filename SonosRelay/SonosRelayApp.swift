@@ -2,13 +2,13 @@ import SwiftUI
 
 @main
 struct SonosRelayApp: App {
-    @State private var server = AirPlayAdvertiser()
+    @State private var model = RelayModel()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environment(server)
-                .frame(minWidth: 460, minHeight: 520)
+                .environment(model)
+                .frame(minWidth: 460, minHeight: 600)
         }
         .windowResizability(.contentSize)
     }
