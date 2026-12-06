@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ServiceManagement
 
 /// État de l'application et orchestration : récepteur AirPlay → lecture locale et/ou relais Sonos.
 @Observable
@@ -14,6 +15,20 @@ final class RelayModel {
     var localPlayback: Bool { didSet { save(localPlayback, "localPlayback"); engine.local.isEnabled = localPlayback } }
     var sonosEnabled: Bool { didSet { save(sonosEnabled, "sonosEnabled"); engine.relay.isEnabled = sonosEnabled } }
     var sonosIP: String { didSet { save(sonosIP, "sonosIP") } }
+    var logExpanded: Bool { didSet { save(logExpanded, "logExpanded") } }
+
+    /// Ouverture automatique à la connexion (élément d'ouverture géré par macOS).
+    var launchAtLogin = SMAppService.mainApp.status == .enabled {
+        didSet {
+            guard launchAtLogin != (SMAppService.mainApp.status == .enabled) else { return }
+            do {
+                if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                append("Ouverture à la connexion : \(error.localizedDescription)")
+                launchAtLogin = SMAppService.mainApp.status == .enabled
+            }
+        }
+    }
 
     // État
     var state: State = .stopped
@@ -32,8 +47,20 @@ final class RelayModel {
     let port: UInt16 = 7100
     fileprivate let engine = Engine()
     private var started = false
+    /// Coordinateur effectivement utilisé pour la session en cours (le groupe a pu changer depuis le choix).
+    private var playingIP: String?
 
     var isActive: Bool { state == .running || state == .starting }
+
+    var statusText: String {
+        if streaming { return "Reçoit de \(clientName)" }
+        switch state {
+        case .stopped: return "Arrêté"
+        case .starting: return "Démarrage…"
+        case .running: return "Visible sur le réseau"
+        case .failed(let m): return "Erreur : \(m)"
+        }
+    }
     var relayFormat: String { engine.relay.usesMP3 ? "MP3 (ffmpeg)" : "WAV (ffmpeg introuvable)" }
 
     init() {
@@ -43,6 +70,7 @@ final class RelayModel {
         localPlayback = d.object(forKey: "localPlayback") as? Bool ?? true
         sonosEnabled = d.object(forKey: "sonosEnabled") as? Bool ?? false
         sonosIP = d.string(forKey: "sonosIP") ?? ""
+        logExpanded = d.bool(forKey: "logExpanded")
         if let saved = d.string(forKey: "deviceID") {
             deviceID = saved
         } else {
@@ -90,7 +118,7 @@ final class RelayModel {
             speakers = found
             isScanning = false
             if sonosIP.isEmpty, found.count == 1 { sonosIP = found[0].ip }
-            append("\(found.count) enceinte(s) Sonos trouvée(s)")
+            append("\(found.count) groupe(s) Sonos trouvé(s)")
         }
     }
 
@@ -108,12 +136,16 @@ final class RelayModel {
         append("Lecture depuis \(client)")
         guard sonosEnabled, !sonosIP.isEmpty else { return }
         engine.relay.beginSession()
-        let ip = sonosIP
-        guard let me = SonosClient.localIP(toward: ip) else { sonosStatus = "Enceinte injoignable"; return }
+        let chosen = sonosIP
+        guard let me = SonosClient.localIP(toward: chosen) else { sonosStatus = "Enceinte injoignable"; return }
         let scheme = engine.relay.usesMP3 ? "x-rincon-mp3radio" : "http"
         let uri = "\(scheme)://\(me):\(RelayStreamer.port)\(engine.relay.streamPath)"
-        sonosStatus = "Envoi vers \(ip)…"
+        sonosStatus = "Envoi vers \(chosen)…"
         Task {
+            // Seul le coordinateur du groupe accepte un flux pour tout le groupe.
+            let ip = await SonosClient.coordinatorIP(for: chosen)
+            playingIP = ip
+            if ip != chosen { append("Sonos : coordinateur du groupe \(ip)") }
             try? await Task.sleep(for: .milliseconds(800))
             do {
                 try await SonosClient.play(uri: uri, on: ip)
@@ -129,7 +161,8 @@ final class RelayModel {
     fileprivate func sessionEnded() {
         streaming = false
         append("Lecture terminée")
-        let ip = sonosIP
+        let ip = playingIP ?? sonosIP
+        playingIP = nil
         engine.relay.endSession()
         engine.local.flush()
         if sonosEnabled, !ip.isEmpty {

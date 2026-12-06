@@ -1,8 +1,10 @@
 import Darwin
 import Foundation
 
+/// Un groupe Sonos (zone) : on joue toujours sur son coordinateur, qui synchronise les autres membres.
 nonisolated struct SonosSpeaker: Identifiable, Hashable {
     var name: String
+    /// Adresse du coordinateur du groupe.
     var ip: String
     var id: String { ip }
 }
@@ -11,25 +13,30 @@ nonisolated struct SonosSpeaker: Identifiable, Hashable {
 nonisolated enum SonosClient {
     // MARK: Découverte
 
+    /// Renvoie les groupes Sonos (et non les enceintes individuelles), d'après la topologie des zones.
     static func discover(timeout: TimeInterval = 3) async -> [SonosSpeaker] {
-        let locations = await Task.detached { ssdp(timeout: timeout) }.value
-        return await withTaskGroup(of: SonosSpeaker?.self) { group in
-            for url in locations {
-                group.addTask {
-                    guard let host = url.host else { return nil }
-                    var name = host
-                    if let (data, _) = try? await URLSession.shared.data(from: url),
-                       let xml = String(data: data, encoding: .utf8),
-                       let r = xml.range(of: "<roomName>"), let e = xml.range(of: "</roomName>"), r.upperBound <= e.lowerBound {
-                        name = String(xml[r.upperBound..<e.lowerBound])
-                    }
-                    return SonosSpeaker(name: name, ip: host)
-                }
+        let hosts = await Task.detached { ssdp(timeout: timeout) }.value.compactMap(\.host)
+        // Toutes les enceintes connaissent la topologie complète : la première qui répond suffit.
+        for host in Set(hosts) {
+            if let groups = try? await groups(via: host), !groups.isEmpty {
+                return groups.map(\.speaker).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             }
-            var found: [String: SonosSpeaker] = [:]
-            for await s in group { if let s { found[s.ip] = s } }
-            return found.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
+        return []
+    }
+
+    /// Adresse du coordinateur du groupe auquel appartient l'enceinte `ip` (elle-même si la topologie est illisible).
+    static func coordinatorIP(for ip: String) async -> String {
+        guard let groups = try? await groups(via: ip) else { return ip }
+        return groups.first { $0.memberIPs.contains(ip) }?.speaker.ip ?? ip
+    }
+
+    fileprivate struct Group { var speaker: SonosSpeaker; var memberIPs: [String] }
+
+    private static func groups(via ip: String) async throws -> [Group] {
+        let resp = try await soap("GetZoneGroupState", ip: ip, service: "ZoneGroupTopology", path: "/ZoneGroupTopology/Control", args: [])
+        guard let state = XMLText.value(of: "ZoneGroupState", in: Data(resp.utf8)) else { return [] }
+        return ZoneGroupParser.parse(Data(state.utf8))
     }
 
     private static func ssdp(timeout: TimeInterval) -> Set<URL> {
@@ -89,14 +96,16 @@ nonisolated enum SonosClient {
     // MARK: Commandes
 
     @discardableResult
-    static func soap(_ action: String, ip: String, args: [(String, String)]) async throws -> String {
-        var req = URLRequest(url: URL(string: "http://\(ip):1400/MediaRenderer/AVTransport/Control")!)
+    static func soap(_ action: String, ip: String, service: String = "AVTransport", path: String = "/MediaRenderer/AVTransport/Control",
+                     args: [(String, String)]) async throws -> String {
+        var req = URLRequest(url: URL(string: "http://\(ip):1400\(path)")!)
         req.httpMethod = "POST"; req.timeoutInterval = 6
         req.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
-        req.setValue("\"urn:schemas-upnp-org:service:AVTransport:1#\(action)\"", forHTTPHeaderField: "SOAPACTION")
+        req.setValue("\"urn:schemas-upnp-org:service:\(service):1#\(action)\"", forHTTPHeaderField: "SOAPACTION")
+        let instance = service == "AVTransport" ? "<InstanceID>0</InstanceID>" : ""
         let body = args.map { "<\($0.0)>\($0.1)</\($0.0)>" }.joined()
         req.httpBody = Data("""
-        <?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:\(action) xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID>\(body)</u:\(action)></s:Body></s:Envelope>
+        <?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:\(action) xmlns:u="urn:schemas-upnp-org:service:\(service):1">\(instance)\(body)</u:\(action)></s:Body></s:Envelope>
         """.utf8)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let text = String(decoding: data, as: UTF8.self)
@@ -115,5 +124,67 @@ nonisolated enum SonosClient {
     static func stopIfPlaying(marker: String, on ip: String) async {
         guard let info = try? await soap("GetMediaInfo", ip: ip, args: []), info.contains(marker) else { return }
         _ = try? await soap("Stop", ip: ip, args: [])
+    }
+}
+
+/// Extrait le texte (déséchappé) d'un élément XML.
+nonisolated private final class XMLText: NSObject, XMLParserDelegate {
+    private let name: String
+    private var inside = false
+    private var text = ""
+    private var found = false
+
+    private init(name: String) { self.name = name }
+
+    static func value(of name: String, in data: Data) -> String? {
+        let d = XMLText(name: name)
+        let p = XMLParser(data: data)
+        p.delegate = d
+        p.parse()
+        return d.found ? d.text : nil
+    }
+
+    func parser(_ parser: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
+        if e == name { inside = true; found = true }
+    }
+    func parser(_ parser: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
+        if e == name { inside = false; parser.abortParsing() }
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { if inside { text += string } }
+}
+
+/// Lit `<ZoneGroups><ZoneGroup Coordinator=…><ZoneGroupMember UUID=… Location=… ZoneName=…/>…`.
+nonisolated private final class ZoneGroupParser: NSObject, XMLParserDelegate {
+    private struct Member { var uuid: String, ip: String, name: String }
+    private var groups: [(coordinator: String, members: [Member])] = []
+
+    static func parse(_ data: Data) -> [SonosClient.Group] {
+        let d = ZoneGroupParser()
+        let p = XMLParser(data: data)
+        p.delegate = d
+        p.parse()
+        return d.groups.compactMap { g in
+            guard let coord = g.members.first(where: { $0.uuid == g.coordinator }) else { return nil }
+            // Coordinateur en premier, puis les autres pièces par ordre alphabétique.
+            // Paires stéréo et satellites partagent le nom de la pièce : chaque nom n'apparaît qu'une fois.
+            let others = Set(g.members.map(\.name)).subtracting([coord.name])
+                .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            let names = [coord.name] + others
+            return SonosClient.Group(speaker: SonosSpeaker(name: names.joined(separator: " + "), ip: coord.ip),
+                                     memberIPs: g.members.map(\.ip))
+        }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String] = [:]) {
+        switch e {
+        case "ZoneGroup":
+            groups.append((a["Coordinator"] ?? "", []))
+        case "ZoneGroupMember":
+            // Les éléments « Satellite » (enceintes surround, caisson) sont ignorés, comme les membres invisibles (Boost, Bridge).
+            guard !groups.isEmpty, a["Invisible"] != "1", let uuid = a["UUID"],
+                  let host = a["Location"].flatMap(URL.init(string:))?.host else { return }
+            groups[groups.count - 1].members.append(Member(uuid: uuid, ip: host, name: a["ZoneName"] ?? host))
+        default: break
+        }
     }
 }

@@ -91,7 +91,10 @@ nonisolated final class RAOPServer {
 
     static let txt: [String: String] = [
         "txtvers": "1", "ch": "2", "cn": "0,1", "da": "true", "et": "0,1", "md": "0,1,2", "pw": "false",
-        "sr": "44100", "ss": "16", "tp": "UDP", "vn": "65537", "vs": "130.14", "am": "AirPort10,115", "sf": "0x4",
+        "sr": "44100", "ss": "16", "tp": "UDP", "vn": "65537", "vs": "130.14", "sf": "0x4",
+        // Profil d'un récepteur AirPlay 1 générique (comme shairport-sync) : un modèle Apple réel
+        // (ex. AirPort10,115, compatible AirPlay 2) pousse iOS à tenter un appairage AirPlay 2 puis à refuser.
+        "am": "SonosRelay,1", "ek": "1", "sv": "false", "sm": "false",
     ]
 
     private func accept(_ connection: NWConnection, deviceID: String, name: String) {
@@ -212,6 +215,7 @@ nonisolated final class RAOPSession {
     }
 
     private func respond(_ req: Request, status: String = "200 OK", headers: [(String, String)] = [], body: Data? = nil) {
+        if !status.hasPrefix("200") { delegate?.raopLog("RTSP \(req.method) \(req.uri) → \(status)") }
         var s = "RTSP/1.0 \(status)\r\nCSeq: \(req.headers["cseq"] ?? "0")\r\nServer: AirTunes/220.68\r\n"
         for (k, v) in headers { s += "\(k): \(v)\r\n" }
         if let body { s += "Content-Length: \(body.count)\r\n" }
@@ -222,6 +226,10 @@ nonisolated final class RAOPSession {
     }
 
     private func handle(_ req: Request) {
+        // Journal des requêtes (sauf celles qui reviennent en boucle pendant la lecture).
+        if !["SET_PARAMETER", "GET_PARAMETER", "FLUSH"].contains(req.method) {
+            delegate?.raopLog("RTSP \(req.method) \(req.uri)\(req.headers["apple-challenge"] != nil ? " (défi)" : "")")
+        }
         if let ua = req.headers["user-agent"], req.method == "ANNOUNCE" || req.method == "OPTIONS" { clientName = ua }
         switch req.method {
         case "OPTIONS": options(req)
@@ -245,8 +253,9 @@ nonisolated final class RAOPSession {
 
     private func options(_ req: Request) {
         var hdrs: [(String, String)] = [("Public", "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER")]
-        if let challenge = req.headers["apple-challenge"], let resp = appleResponse(challenge) {
-            hdrs.append(("Apple-Response", resp))
+        if let challenge = req.headers["apple-challenge"] {
+            if let resp = appleResponse(challenge) { hdrs.append(("Apple-Response", resp)) }
+            else { delegate?.raopLog("Défi Apple-Challenge illisible : \(challenge)") }
         }
         respond(req, headers: hdrs)
     }

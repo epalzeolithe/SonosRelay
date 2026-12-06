@@ -18,6 +18,12 @@ Au premier lancement, macOS demande l'autorisation **Réseau local** : il faut l
 
 Limites : AirPlay 1 seulement (pas d'AirPlay 2 / FairPlay), pas de synchronisation multi-pièces, latence de l'ordre de la seconde côté Sonos.
 
+## Barre des menus et ouverture à la connexion
+
+L'icône AirPlay de la barre des menus donne l'état, démarre/arrête le récepteur, choisit le groupe Sonos et rouvre la fenêtre ; l'app continue de tourner fenêtre fermée. L'option « Ouvrir à la connexion » utilise `SMAppService` (visible dans Réglages Système → Général → Ouverture).
+
+L'icône de l'app est générée par `swift Scripts/make-icon.swift`.
+
 ## Test sans iPhone
 
 `python3 Scripts/test_raop.py [hôte] [port]` simule un émetteur AirPlay (défi RSA, AES, ALAC, perte de paquet) et joue 3 s d'un la 440 Hz.

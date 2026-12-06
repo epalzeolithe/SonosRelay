@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
 /// Lecture sur les haut-parleurs du Mac.
 nonisolated final class LocalPlayer {
@@ -8,7 +9,9 @@ nonisolated final class LocalPlayer {
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44100, channels: 2, interleaved: false)!
     private let lock = NSLock()
     private var enabled = true
-    private var queued = 0
+    /// Atomique : les callbacks de fin de buffer ne doivent jamais prendre `lock`, car `node.stop()`
+    /// (appelé sous `lock`) attend la fin de ces callbacks — sinon interblocage.
+    private let queued = Atomic<Int>(0)
     private var wired = false
 
     var isEnabled: Bool {
@@ -43,19 +46,18 @@ nonisolated final class LocalPlayer {
         }
         if !engine.isRunning { try? engine.start() }
         node.scheduleBuffer(buf) { [weak self] in
-            guard let self else { return }
-            self.lock.withLock { self.queued -= 1 }
+            self?.queued.subtract(1, ordering: .relaxed)
         }
-        queued += 1
+        let pending = queued.add(1, ordering: .relaxed).newValue
         // Petite réserve avant de démarrer, pour absorber la gigue réseau.
-        if !node.isPlaying, queued >= 24 { node.play() }
+        if !node.isPlaying, pending >= 24 { node.play() }
     }
 
     func flush() {
         lock.lock(); defer { lock.unlock() }
         guard wired else { return }
         node.stop()
-        queued = 0
+        queued.store(0, ordering: .relaxed)
     }
 
     func stop() {

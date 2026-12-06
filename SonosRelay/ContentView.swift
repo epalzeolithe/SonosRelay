@@ -15,6 +15,7 @@ struct ContentView: View {
                             .textFieldStyle(.roundedBorder)
                             .disabled(model.isActive)
                         Toggle("Démarrer au lancement de l’app", isOn: $model.autoStart)
+                        Toggle("Ouvrir l’app à la connexion", isOn: $model.launchAtLogin)
                         Toggle("Jouer sur ce Mac", isOn: $model.localPlayback)
                     }
                     .padding(.vertical, 4)
@@ -30,19 +31,24 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(model.isActive ? .red : .accentColor)
 
-                GroupBox("Journal") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(model.log.prefix(12)) { e in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(e.date, format: .dateTime.hour().minute().second())
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                                Text(e.text)
+                GroupBox {
+                    DisclosureGroup(isExpanded: $model.logExpanded) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(model.log.prefix(12)) { e in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(e.date, format: .dateTime.hour().minute().second())
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                    Text(e.text)
+                                }
+                                .font(.caption)
                             }
-                            .font(.caption)
+                            if model.log.isEmpty { Text("Aucun événement").font(.caption).foregroundStyle(.secondary) }
                         }
-                        if model.log.isEmpty { Text("Aucun événement").font(.caption).foregroundStyle(.secondary) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    } label: {
+                        Text("Journal")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 2)
                 }
                 Text(BuildInfo.summary).font(.footnote).foregroundStyle(.secondary)
@@ -50,18 +56,17 @@ struct ContentView: View {
             .padding(24)
         }
         .background(.background)
-        .task { model.launch() }
     }
 
     private var sonosBox: some View {
         @Bindable var model = model
         return GroupBox("Relais Sonos") {
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Envoyer l’audio vers une enceinte Sonos", isOn: $model.sonosEnabled)
+                Toggle("Envoyer l’audio vers un groupe Sonos", isOn: $model.sonosEnabled)
                     .onChange(of: model.sonosEnabled) { _, on in if on && model.speakers.isEmpty { model.scan() } }
                 if model.sonosEnabled {
                     HStack {
-                        Picker("Enceinte", selection: $model.sonosIP) {
+                        Picker("Groupe", selection: $model.sonosIP) {
                             if !model.sonosIP.isEmpty, !model.speakers.contains(where: { $0.ip == model.sonosIP }) {
                                 Text(model.sonosIP).tag(model.sonosIP)
                             }
@@ -71,7 +76,7 @@ struct ContentView: View {
                         Button { model.scan() } label: {
                             if model.isScanning { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
                         }
-                        .help("Rechercher les enceintes")
+                        .help("Rechercher les groupes")
                     }
                     TextField("ou adresse IP", text: $model.sonosIP).textFieldStyle(.roundedBorder)
                     HStack {
@@ -120,20 +125,10 @@ struct ContentView: View {
                 Text("SonosRelay").font(.title.bold())
                 HStack(spacing: 6) {
                     Circle().fill(statusColor).frame(width: 8, height: 8)
-                    Text(statusText).font(.subheadline).foregroundStyle(.secondary)
+                    Text(model.statusText).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-        }
-    }
-
-    private var statusText: String {
-        if model.streaming { return "Reçoit de \(model.clientName)" }
-        switch model.state {
-        case .stopped: return "Arrêté"
-        case .starting: return "Démarrage…"
-        case .running: return "Visible sur le réseau"
-        case .failed(let m): return "Erreur : \(m)"
         }
     }
 
