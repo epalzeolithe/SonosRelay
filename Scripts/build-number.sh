@@ -29,3 +29,6 @@ fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $number" "$plist"
 /usr/libexec/PlistBuddy -c "Set :SonosRelayBuildDate $stamp" "$plist" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :SonosRelayBuildDate string $stamp" "$plist"
+
+# Date du bundle mise à jour : sinon LaunchServices et le Dock gardent en cache l'ancienne icône.
+touch "${TARGET_BUILD_DIR}/${WRAPPER_NAME}"

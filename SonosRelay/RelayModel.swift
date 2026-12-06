@@ -2,20 +2,16 @@ import Foundation
 import Observation
 import ServiceManagement
 
-/// État de l'application et orchestration : récepteur AirPlay → lecture locale et/ou relais Sonos.
+/// État de l'application : découverte des groupes Sonos et un `GroupRelay` par groupe.
 @Observable
 final class RelayModel {
-    enum State: Equatable { case stopped, starting, running, failed(String) }
-
     struct LogEntry: Identifiable { let id = UUID(); let date = Date(); let text: String }
 
     // Réglages persistés
-    var name: String { didSet { save(name, "name") } }
     var autoStart: Bool { didSet { save(autoStart, "autoStart") } }
-    var localPlayback: Bool { didSet { save(localPlayback, "localPlayback"); engine.local.isEnabled = localPlayback } }
-    var sonosEnabled: Bool { didSet { save(sonosEnabled, "sonosEnabled"); engine.relay.isEnabled = sonosEnabled } }
-    var sonosIP: String { didSet { save(sonosIP, "sonosIP") } }
     var logExpanded: Bool { didSet { save(logExpanded, "logExpanded") } }
+    /// Page web de contrôle sur le réseau local.
+    var webEnabled: Bool { didSet { save(webEnabled, "webEnabled"); webEnabled ? startWeb() : web.stop() } }
 
     /// Ouverture automatique à la connexion (élément d'ouverture géré par macOS).
     var launchAtLogin = SMAppService.mainApp.status == .enabled {
@@ -31,95 +27,126 @@ final class RelayModel {
     }
 
     // État
-    var state: State = .stopped
-    var streaming = false
-    var clientName = ""
-    var title: String?
-    var artist: String?
-    var album: String?
-    var artwork: Data?
-    var sonosStatus = ""
-    var speakers: [SonosSpeaker] = []
-    var isScanning = false
+    private(set) var groups: [GroupRelay] = []
+    private(set) var serviceOn = false
+    private(set) var isScanning = false
     var log: [LogEntry] = []
 
-    let deviceID: String
-    let port: UInt16 = 7100
-    fileprivate let engine = Engine()
+    let webPort: UInt16 = 7200
+    private let web = WebControlServer()
+    private let launchDate = Date()
     private var started = false
-    /// Coordinateur effectivement utilisé pour la session en cours (le groupe a pu changer depuis le choix).
-    private var playingIP: String?
+    private var discoveryTask: Task<Void, Never>?
+    /// Nombre de redécouvertes consécutives où un groupe était absent (évite de retirer un groupe sur un raté réseau).
+    private var misses: [String: Int] = [:]
 
-    var isActive: Bool { state == .running || state == .starting }
+    var isActive: Bool { serviceOn }
+    var streaming: Bool { groups.contains(where: \.streaming) }
+    /// Groupe dont on affiche la lecture : le premier qui reçoit de l'audio.
+    var nowPlaying: GroupRelay? { groups.first(where: \.streaming) }
+    /// Groupe qui attend la saisie d'un code d'appairage.
+    var pairingGroup: GroupRelay? { groups.first { $0.pairingPIN != nil } }
+    var pairingPIN: String? { pairingGroup?.pairingPIN }
 
     var statusText: String {
-        if streaming { return "Reçoit de \(clientName)" }
-        switch state {
-        case .stopped: return "Arrêté"
-        case .starting: return "Démarrage…"
-        case .running: return "Visible sur le réseau"
-        case .failed(let m): return "Erreur : \(m)"
-        }
+        guard serviceOn else { return "Arrêté" }
+        if groups.isEmpty { return isScanning ? "Recherche des groupes Sonos…" : "Aucun groupe Sonos trouvé" }
+        let playing = groups.filter(\.streaming).count
+        if playing > 0 { return "Lecture sur \(playing) groupe\(playing > 1 ? "s" : "")" }
+        return "\(groups.count) groupe\(groups.count > 1 ? "s" : "") visible\(groups.count > 1 ? "s" : "")"
     }
-    var relayFormat: String { engine.relay.usesMP3 ? "MP3 (ffmpeg)" : "WAV (ffmpeg introuvable)" }
 
     init() {
         let d = UserDefaults.standard
-        name = d.string(forKey: "name") ?? "SonosRelay"
         autoStart = d.object(forKey: "autoStart") as? Bool ?? true
-        localPlayback = d.object(forKey: "localPlayback") as? Bool ?? true
-        sonosEnabled = d.object(forKey: "sonosEnabled") as? Bool ?? false
-        sonosIP = d.string(forKey: "sonosIP") ?? ""
         logExpanded = d.bool(forKey: "logExpanded")
-        if let saved = d.string(forKey: "deviceID") {
-            deviceID = saved
-        } else {
-            var b = (0..<6).map { _ in UInt8.random(in: 0...255) }
-            b[0] = (b[0] | 0x02) & 0xFE
-            deviceID = b.map { String(format: "%02X", $0) }.joined(separator: ":")
-            d.set(deviceID, forKey: "deviceID")
-        }
-        engine.model = self
-        engine.local.isEnabled = localPlayback
-        engine.relay.isEnabled = sonosEnabled
-        engine.relay.log = { [weak self] t in Task { @MainActor in self?.append(t) } }
+        webEnabled = d.object(forKey: "webEnabled") as? Bool ?? true
     }
 
-    /// Démarrage automatique au lancement (appelé une fois par la vue).
+    /// Démarrage automatique au lancement (appelé une fois).
     func launch() {
         guard !started else { return }
         started = true
+        if webEnabled { startWeb() }
         if autoStart { start() }
-        if sonosEnabled { scan() }
     }
 
     func start() {
-        guard !isActive else { return }
-        let clean = name.trimmingCharacters(in: .whitespaces)
-        guard !clean.isEmpty else { return }
-        do { try engine.relay.startHTTP() } catch { append("Serveur de flux : \(error.localizedDescription)") }
-        engine.server.start(name: clean, deviceID: deviceID, port: port)
-        append("Déclaration de « \(clean) » (AirPlay, port \(port))")
+        guard !serviceOn else { return }
+        serviceOn = true
+        groups.forEach { $0.start() }
+        // Redécouverte régulière : groupes créés, dissous ou renommés depuis l'app Sonos.
+        discoveryTask = Task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
     }
 
     func stop() {
-        engine.server.stop()
-        engine.relay.stopHTTP()
-        engine.local.stop()
-        streaming = false
+        serviceOn = false
+        discoveryTask?.cancel(); discoveryTask = nil
+        groups.forEach { $0.stop() }
         append("Service arrêté")
     }
 
-    func scan() {
+    /// Avant de quitter : arrête Sonos là où il joue encore nos flux, puis les récepteurs.
+    func stopForQuit() async {
+        serviceOn = false
+        discoveryTask?.cancel()
+        for g in groups { await g.stopForQuit() }
+    }
+
+    func scan() { Task { await refresh() } }
+
+    private func refresh() async {
         guard !isScanning else { return }
         isScanning = true
-        Task {
-            let found = await SonosClient.discover()
-            speakers = found
-            isScanning = false
-            if sonosIP.isEmpty, found.count == 1 { sonosIP = found[0].ip }
-            append("\(found.count) groupe(s) Sonos trouvé(s)")
+        defer { isScanning = false }
+        reconcile(await SonosClient.discover())
+    }
+
+    /// Crée un relais pour chaque nouveau groupe (démarré aussitôt), met à jour les existants, retire les disparus.
+    private func reconcile(_ found: [SonosSpeaker]) {
+        guard !found.isEmpty else { return } // découverte ratée : on garde l'existant
+        let before = groups.count
+        var seen = Set<String>()
+        for sp in found {
+            seen.insert(sp.id)
+            misses[sp.id] = nil
+            if let g = groups.first(where: { $0.id == sp.id }) {
+                g.update(from: sp)
+            } else {
+                let g = GroupRelay(speaker: sp, slot: allocateSlot(sp.id), model: self)
+                groups.append(g)
+                append("Groupe Sonos « \(sp.name) » : relais sur le port \(g.port)")
+                if serviceOn { g.start() }
+            }
         }
+        for g in groups where !seen.contains(g.id) && !g.streaming {
+            misses[g.id, default: 0] += 1
+            if misses[g.id]! >= 2 {
+                g.stop()
+                groups.removeAll { $0 === g }
+                misses[g.id] = nil
+                append("Groupe Sonos « \(g.name) » disparu : relais retiré")
+            }
+        }
+        groups.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if groups.count != before { append("\(groups.count) groupe(s) Sonos") }
+    }
+
+    /// Emplacement de ports du groupe : mémorisé d'une exécution à l'autre pour garder les mêmes ports.
+    private func allocateSlot(_ id: String) -> Int {
+        var map = UserDefaults.standard.dictionary(forKey: "groupSlots") as? [String: Int] ?? [:]
+        let used = Set(groups.map(\.slot))
+        if let s = map[id], !used.contains(s) { return s }
+        var s = 0
+        while used.contains(s) { s += 1 }
+        map[id] = s
+        UserDefaults.standard.set(map, forKey: "groupSlots")
+        return s
     }
 
     func append(_ text: String) {
@@ -128,83 +155,97 @@ final class RelayModel {
         if log.count > 200 { log.removeLast() }
     }
 
-    // MARK: Appelés depuis le moteur (sur le thread principal)
-
-    fileprivate func sessionStarted(client: String) {
-        streaming = true; clientName = client
-        title = nil; artist = nil; album = nil; artwork = nil
-        append("Lecture depuis \(client)")
-        guard sonosEnabled, !sonosIP.isEmpty else { return }
-        engine.relay.beginSession()
-        let chosen = sonosIP
-        guard let me = SonosClient.localIP(toward: chosen) else { sonosStatus = "Enceinte injoignable"; return }
-        let scheme = engine.relay.usesMP3 ? "x-rincon-mp3radio" : "http"
-        let uri = "\(scheme)://\(me):\(RelayStreamer.port)\(engine.relay.streamPath)"
-        sonosStatus = "Envoi vers \(chosen)…"
-        Task {
-            // Seul le coordinateur du groupe accepte un flux pour tout le groupe.
-            let ip = await SonosClient.coordinatorIP(for: chosen)
-            playingIP = ip
-            if ip != chosen { append("Sonos : coordinateur du groupe \(ip)") }
-            try? await Task.sleep(for: .milliseconds(800))
-            do {
-                try await SonosClient.play(uri: uri, on: ip)
-                sonosStatus = "Lecture sur Sonos"
-                append("Sonos : \(uri)")
-            } catch {
-                sonosStatus = "Erreur Sonos"
-                append("Sonos : \(error.localizedDescription)")
-            }
-        }
-    }
-
-    fileprivate func sessionEnded() {
-        streaming = false
-        append("Lecture terminée")
-        let ip = playingIP ?? sonosIP
-        playingIP = nil
-        engine.relay.endSession()
-        engine.local.flush()
-        if sonosEnabled, !ip.isEmpty {
-            sonosStatus = ""
-            Task { await SonosClient.stopIfPlaying(marker: RelayStreamer.port.description, on: ip) }
-        }
-    }
-
     private func save(_ v: Any, _ key: String) { UserDefaults.standard.set(v, forKey: key) }
-}
 
-/// Pont thread-safe entre le récepteur (file réseau) et le modèle (thread principal).
-nonisolated private final class Engine: RAOPServerDelegate {
-    let server = RAOPServer()
-    let local = LocalPlayer()
-    let relay = RelayStreamer()
-    weak var model: RelayModel?
+    // MARK: Page web
 
-    init() { server.delegate = self }
+    /// Adresse de la page de contrôle, pour l'afficher dans l'app.
+    var webURL: String { "http://\(ProcessInfo.processInfo.hostName):\(webPort)" }
 
-    private func main(_ f: @escaping @MainActor (RelayModel) -> Void) {
-        Task { @MainActor [weak self] in if let m = self?.model { f(m) } }
+    private func startWeb() {
+        web.log = { [weak self] t in Task { @MainActor in self?.append(t) } }
+        web.handler = { [weak self] r in await self?.handleWeb(r) ?? .text("Indisponible", status: 503) }
+        web.start(port: webPort)
     }
 
-    func raopServerStateChanged(_ state: RAOPServer.State) {
-        main { m in
-            switch state {
-            case .stopped: m.state = .stopped
-            case .starting: m.state = .starting
-            case .running: m.state = .running
-            case .failed(let e): m.state = .failed(e); m.append("Erreur : \(e)")
+    private func handleWeb(_ r: WebControlServer.Request) -> WebControlServer.Response {
+        switch (r.method, r.path) {
+        case ("GET", "/"), ("HEAD", "/"):
+            return .init(type: "text/html; charset=utf-8", body: Data(WebPage.html.utf8))
+        case ("GET", "/api/status"), ("HEAD", "/api/status"):
+            return .json(webStatus())
+        case ("GET", "/api/artwork"):
+            let id = r.query["id"]
+            guard let a = groups.first(where: { $0.id == id })?.artwork else { return .text("Pas de pochette", status: 404) }
+            return .init(type: a.starts(with: [0x89, 0x50]) ? "image/png" : "image/jpeg", body: a)
+        case ("POST", "/api/command"):
+            // Anti-CSRF : une page d'un autre site ne peut pas envoyer du JSON sans autorisation préalable (CORS).
+            guard r.headers["content-type"]?.hasPrefix("application/json") == true else { return .text("JSON requis", status: 415) }
+            if let o = r.headers["origin"], URL(string: o)?.host != r.headers["host"]?.split(separator: ":").first.map(String.init) {
+                return .text("Origine refusée", status: 403)
             }
+            guard let c = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any], let action = c["action"] as? String else {
+                return .text("Commande invalide", status: 400)
+            }
+            return runCommand(action, c) ? .json(["ok": true]) : .text("Commande refusée", status: 400)
+        default:
+            return .text("Introuvable", status: 404)
         }
     }
-    func raopSessionStarted(client: String) { main { $0.sessionStarted(client: client) } }
-    func raopSessionEnded() { main { $0.sessionEnded() } }
-    func raopPCM(_ pcm: Data) { local.enqueue(pcm); relay.write(pcm) }
-    func raopFlush() { local.flush() }
-    func raopVolume(db: Float) { local.setVolume(db: db) }
-    func raopMetadata(title: String?, artist: String?, album: String?) {
-        main { $0.title = title; $0.artist = artist; $0.album = album }
+
+    private func runCommand(_ action: String, _ c: [String: Any]) -> Bool {
+        switch action {
+        case "start": start()
+        case "stop": stop()
+        case "scan": scan()
+        case "protocol":
+            guard let v = c["value"] as? Int, v == 1 || v == 2, let g = groups.first(where: { $0.id == c["id"] as? String }) else { return false }
+            g.airplay2 = v == 2
+        case "control":
+            let cmds: [String: DACPRemote.Command] = ["playpause": .playPause, "next": .next, "previous": .previous]
+            guard let v = c["value"] as? String, let cmd = cmds[v], let g = groups.first(where: { $0.id == c["id"] as? String }), g.canControl else { return false }
+            g.control(cmd)
+        case "volume":
+            guard let v = c["value"] as? Int, let g = groups.first(where: { $0.id == c["id"] as? String }) else { return false }
+            g.setVolume(v)
+        default: return false
+        }
+        return true
     }
-    func raopArtwork(_ data: Data) { main { $0.artwork = data } }
-    func raopLog(_ text: String) { main { $0.append(text) } }
+
+    private func webStatus() -> [String: Any] {
+        let now = Date()
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        func state(_ s: GroupRelay.State) -> String {
+            switch s { case .stopped: "stopped"; case .starting: "starting"; case .running: "running"; case .failed: "failed" }
+        }
+        let list: [[String: Any]] = groups.map { g in
+            var d: [String: Any] = [
+                "id": g.id, "name": g.name, "receiverName": g.receiverName, "port": g.port, "airplay2": g.airplay2,
+                "state": state(g.state), "status": g.statusText, "streaming": g.streaming, "sonosStatus": g.sonosStatus,
+                "relayFormat": g.relayFormat, "sessions": g.sessionCount,
+            ]
+            if let v = g.volume { d["volume"] = v }
+            d["canControl"] = g.canControl
+            d["playing"] = g.isPlaying
+            if g.streaming {
+                d["client"] = g.clientName
+                if let v = g.title { d["title"] = v }
+                if let v = g.artist { d["artist"] = v }
+                if let v = g.album { d["album"] = v }
+                if let v = g.elapsed(at: now) { d["elapsed"] = v }
+                if let v = g.duration { d["duration"] = v }
+                if let v = g.artwork { d["artwork"] = v.count }
+                if let v = g.sessionStart { d["sessionSeconds"] = now.timeIntervalSince(v) }
+                d["delivered"] = g.deliveredSeconds
+            }
+            return d
+        }
+        return [
+            "status": statusText, "active": isActive, "scanning": isScanning, "groups": list,
+            "uptime": now.timeIntervalSince(launchDate), "build": BuildInfo.summary,
+            "log": log.prefix(60).map { ["time": f.string(from: $0.date), "text": $0.text] },
+        ]
+    }
 }

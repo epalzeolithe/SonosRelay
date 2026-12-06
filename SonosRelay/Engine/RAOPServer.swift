@@ -13,7 +13,22 @@ nonisolated protocol RAOPServerDelegate: AnyObject {
     func raopVolume(db: Float)
     func raopMetadata(title: String?, artist: String?, album: String?)
     func raopArtwork(_ data: Data)
+    /// Position de lecture (s) et durée de la piste (s), quand l'émetteur les fournit.
+    func raopProgress(elapsed: Double, duration: Double?)
     func raopLog(_ text: String)
+    /// Code d'appairage à afficher (AirPlay 2), nil pour le masquer.
+    func raopPairingPIN(_ pin: String?)
+    /// Lecture reprise / mise en pause par l'émetteur (AirPlay 2 : SETRATEANCHORTIME, FLUSHBUFFERED).
+    func raopPlaybackChanged(playing: Bool)
+    /// L'émetteur accepte d'être piloté (en-têtes DACP-ID et Active-Remote).
+    func raopRemote(_ remote: DACPRemote)
+}
+
+extension RAOPServerDelegate {
+    func raopRemote(_ remote: DACPRemote) {}
+    func raopProgress(elapsed: Double, duration: Double?) {}
+    func raopPairingPIN(_ pin: String?) {}
+    func raopPlaybackChanged(playing: Bool) {}
 }
 
 /// Récepteur AirPlay 1 (RAOP) : annonce Bonjour `_raop._tcp`, RTSP, audio RTP/UDP chiffré AES, ALAC.
@@ -31,24 +46,36 @@ nonisolated final class RAOPServer {
             stopLocked()
             delegate?.raopServerStateChanged(.starting)
             do {
-                let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
                 let mac = deviceID.replacingOccurrences(of: ":", with: "")
                 register(name: "\(mac)@\(name)", port: port)
-                l.stateUpdateHandler = { [weak self] st in
-                    self?.delegate?.raopLog("Listener : \(st)")
-                    switch st {
-                    case .ready: self?.delegate?.raopServerStateChanged(.running)
-                    case .failed(let e): self?.delegate?.raopServerStateChanged(.failed(e.localizedDescription)); self?.stop()
-                    default: break
-                    }
-                }
-                l.newConnectionHandler = { [weak self] c in self?.accept(c, deviceID: deviceID, name: name) }
-                listener = l
-                l.start(queue: queue)
+                try listen(port: port, deviceID: deviceID, name: name, attempt: 0)
             } catch {
                 delegate?.raopServerStateChanged(.failed(error.localizedDescription))
             }
         }
+    }
+
+    /// Le port peut rester pris quelques instants par l'écoute précédente (redémarrage) : on réessaie.
+    private func listen(port: UInt16, deviceID: String, name: String, attempt: Int) throws {
+        let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
+        l.stateUpdateHandler = { [weak self, weak l] st in
+            guard let self, let l, self.listener === l else { return }
+            self.delegate?.raopLog("Listener : \(st)")
+            switch st {
+            case .ready: self.delegate?.raopServerStateChanged(.running)
+            case .failed(.posix(.EADDRINUSE)) where attempt < 10:
+                l.cancel()
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+                    guard let self, self.listener === l else { return }
+                    try? self.listen(port: port, deviceID: deviceID, name: name, attempt: attempt + 1)
+                }
+            case .failed(let e): self.delegate?.raopServerStateChanged(.failed(e.localizedDescription)); self.stop()
+            default: break
+            }
+        }
+        l.newConnectionHandler = { [weak self] c in self?.accept(c, deviceID: deviceID, name: name) }
+        listener = l
+        l.start(queue: queue)
     }
 
     func stop() {
@@ -136,11 +163,15 @@ nonisolated final class RAOPSession {
     private var clientControlPort: UInt16 = 0
     private var clientAddr: sockaddr_storage?
     private var clientName = "AirPlay"
+    private var remoteKey: String?
     private var streaming = false
     private var announced = false
 
     // Réordonnancement
     private var nextSeq: UInt16?
+    /// Pause (FLUSH) en cours : la lecture reprend au premier paquet à partir de `resumeTS`.
+    private var paused = false
+    private var resumeTS: UInt32?
     private var pending: [UInt16: Data] = [:]
     private var gapSince: Date?
     private var timer: DispatchSourceTimer?
@@ -231,6 +262,7 @@ nonisolated final class RAOPSession {
             delegate?.raopLog("RTSP \(req.method) \(req.uri)\(req.headers["apple-challenge"] != nil ? " (défi)" : "")")
         }
         if let ua = req.headers["user-agent"], req.method == "ANNOUNCE" || req.method == "OPTIONS" { clientName = ua }
+        if let r = DACPRemote(headers: req.headers), r.key != remoteKey { remoteKey = r.key; delegate?.raopRemote(r) }
         switch req.method {
         case "OPTIONS": options(req)
         case "ANNOUNCE": announce(req)
@@ -238,13 +270,14 @@ nonisolated final class RAOPSession {
         case "RECORD": record(req)
         case "FLUSH":
             resetBuffer(); delegate?.raopFlush()
+            pauseFromSender(req)
             respond(req, headers: [("RTP-Info", "rtptime=0")])
         case "SET_PARAMETER": setParameter(req)
         case "GET_PARAMETER": respond(req, headers: [("Content-Type", "text/parameters")], body: Data("volume: 0.000000\r\n".utf8))
         case "TEARDOWN":
             respond(req, headers: [("Connection", "close")])
             close()
-        case "PAUSE": resetBuffer(); delegate?.raopFlush(); respond(req)
+        case "PAUSE": resetBuffer(); delegate?.raopFlush(); pauseFromSender(req); respond(req)
         default:
             delegate?.raopLog("RTSP non géré : \(req.method)")
             respond(req, status: "501 Not Implemented")
@@ -364,6 +397,7 @@ nonisolated final class RAOPSession {
                 if line.hasPrefix("volume:"), let v = Float(line.dropFirst(7).trimmingCharacters(in: .whitespaces)) {
                     delegate?.raopVolume(db: v)
                 }
+                if let p = RAOPSession.parseProgress(line) { delegate?.raopProgress(elapsed: p.elapsed, duration: p.duration) }
             }
         } else if type.contains("dmap") {
             let tags = RAOPSession.parseDMAP(req.body)
@@ -372,6 +406,15 @@ nonisolated final class RAOPSession {
             delegate?.raopArtwork(req.body)
         }
         respond(req)
+    }
+
+    /// `progress: début/courant/fin` (horodatages RTP à 44,1 kHz) → position et durée en secondes.
+    static func parseProgress(_ line: String) -> (elapsed: Double, duration: Double?)? {
+        guard line.hasPrefix("progress:") else { return nil }
+        let v = line.dropFirst(9).split(separator: "/").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard v.count == 3, v[1] >= v[0] else { return nil }
+        let end = v[2] - v[0]
+        return ((v[1] - v[0]) / 44100, end > 0 && end < 1e11 ? end / 44100 : nil)
     }
 
     static func parseDMAP(_ data: Data) -> [String: String] {
@@ -392,6 +435,16 @@ nonisolated final class RAOPSession {
 
     // MARK: Audio
 
+    /// Pause ou changement de piste (FLUSH) : Sonos est arrêté aussitôt, sinon il joue encore sa réserve.
+    /// Les paquets antérieurs au point indiqué (RTP-Info: rtptime=…) arrivés en retard ne relancent pas la lecture.
+    private func pauseFromSender(_ req: Request) {
+        guard streaming else { return }
+        resumeTS = (req.headers["rtp-info"] ?? "").split(separator: ";")
+            .first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("rtptime=") }
+            .flatMap { UInt32($0.split(separator: "=").last ?? "") }
+        if !paused { paused = true; delegate?.raopPlaybackChanged(playing: false) }
+    }
+
     private func resetBuffer() {
         nextSeq = nil; pending.removeAll(); gapSince = nil
     }
@@ -399,6 +452,13 @@ nonisolated final class RAOPSession {
     private func audioPacket(_ data: Data, from: sockaddr_storage) {
         guard streaming, data.count > 12 else { return }
         clientAddr = from
+        if paused {
+            let p = data.startIndex
+            let ts = UInt32(data[p + 4]) << 24 | UInt32(data[p + 5]) << 16 | UInt32(data[p + 6]) << 8 | UInt32(data[p + 7])
+            if let r = resumeTS, Int32(bitPattern: ts &- r) < 0 { return } // reste d'avant la pause
+            paused = false; resumeTS = nil
+            delegate?.raopPlaybackChanged(playing: true)
+        }
         insertRTP(data)
     }
 
@@ -481,5 +541,47 @@ nonisolated final class RAOPSession {
         } else if packetCount - decodedCount == 1 {
             delegate?.raopLog("Échec de décodage ALAC (paquet de \(data.count) octets)")
         }
+    }
+}
+
+// MARK: - Télécommande DACP
+
+/// Pilotage de l'émetteur (lecture/pause, suivant, précédent) : il annonce `_dacp._tcp` sous le nom
+/// « iTunes_Ctrl_<DACP-ID> » et n'accepte que les requêtes portant son en-tête Active-Remote.
+nonisolated final class DACPRemote: Sendable {
+    enum Command: String, Sendable { case playPause = "playpause", next = "nextitem", previous = "previtem" }
+
+    let dacpID: String
+    let activeRemote: String
+    var key: String { dacpID + "/" + activeRemote }
+    private static let queue = DispatchQueue(label: "dacp.remote")
+
+    init?(headers: [String: String]) {
+        guard let id = headers["dacp-id"], let ar = headers["active-remote"], !id.isEmpty, !ar.isEmpty else { return nil }
+        dacpID = id; activeRemote = ar
+    }
+
+    func send(_ command: Command, log: @escaping @Sendable (String) -> Void) {
+        let endpoint = NWEndpoint.service(name: "iTunes_Ctrl_\(dacpID)", type: "_dacp._tcp", domain: "local.", interface: nil)
+        let c = NWConnection(to: endpoint, using: .tcp)
+        let req = "GET /ctrl-int/1/\(command.rawValue) HTTP/1.1\r\nHost: iTunes_Ctrl_\(dacpID)\r\nActive-Remote: \(activeRemote)\r\nConnection: close\r\n\r\n"
+        c.stateUpdateHandler = { st in
+            switch st {
+            case .ready:
+                c.send(content: Data(req.utf8), completion: .contentProcessed { _ in
+                    c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                        let line = data.flatMap { String(decoding: $0, as: UTF8.self).components(separatedBy: "\r\n").first } ?? "pas de réponse"
+                        log("Télécommande \(command.rawValue) : \(line)")
+                        c.cancel()
+                    }
+                })
+            case .failed(let e), .waiting(let e):
+                log("Télécommande \(command.rawValue) : \(e.localizedDescription)")
+                c.cancel()
+            default: break
+            }
+        }
+        c.start(queue: Self.queue)
+        Self.queue.asyncAfter(deadline: .now() + 5) { c.cancel() }
     }
 }

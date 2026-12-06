@@ -6,7 +6,9 @@ nonisolated struct SonosSpeaker: Identifiable, Hashable {
     var name: String
     /// Adresse du coordinateur du groupe.
     var ip: String
-    var id: String { ip }
+    /// UUID du coordinateur : identifiant stable du groupe (l'adresse IP peut changer).
+    var uuid: String
+    var id: String { uuid }
 }
 
 /// Découverte SSDP et commandes UPnP (AVTransport) des enceintes Sonos.
@@ -120,6 +122,34 @@ nonisolated enum SonosClient {
         try await soap("Play", ip: ip, args: [("Speed", "1")])
     }
 
+    /// Position de lecture (s) et état du transport, pour mesurer la latence.
+    static func playbackState(on ip: String) async -> (state: String, position: Double)? {
+        guard let t = try? await soap("GetTransportInfo", ip: ip, args: []),
+              let p = try? await soap("GetPositionInfo", ip: ip, args: []) else { return nil }
+        func tag(_ name: String, _ s: String) -> String? {
+            guard let a = s.range(of: "<\(name)>"), let b = s.range(of: "</\(name)>", range: a.upperBound..<s.endIndex) else { return nil }
+            return String(s[a.upperBound..<b.lowerBound])
+        }
+        let parts = (tag("RelTime", p) ?? "").split(separator: ":").compactMap { Double($0) }
+        let pos = parts.count == 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : 0
+        return (tag("CurrentTransportState", t) ?? "?", pos)
+    }
+
+    /// Volume du groupe entier (0–100), à envoyer au coordinateur.
+    static func setGroupVolume(_ volume: Int, on ip: String) async throws {
+        try await soap("SetGroupVolume", ip: ip, service: "GroupRenderingControl", path: "/MediaRenderer/GroupRenderingControl/Control",
+                       args: [("InstanceID", "0"), ("DesiredVolume", String(volume))])
+    }
+
+    /// Volume actuel du groupe (0–100), lu sur le coordinateur.
+    static func groupVolume(on ip: String) async -> Int? {
+        guard let r = try? await soap("GetGroupVolume", ip: ip, service: "GroupRenderingControl",
+                                      path: "/MediaRenderer/GroupRenderingControl/Control", args: []),
+              let a = r.range(of: "<CurrentVolume>"), let b = r.range(of: "</CurrentVolume>", range: a.upperBound..<r.endIndex)
+        else { return nil }
+        return Int(r[a.upperBound..<b.lowerBound])
+    }
+
     /// N'arrête l'enceinte que si elle joue encore notre flux.
     static func stopIfPlaying(marker: String, on ip: String) async {
         guard let info = try? await soap("GetMediaInfo", ip: ip, args: []), info.contains(marker) else { return }
@@ -170,7 +200,7 @@ nonisolated private final class ZoneGroupParser: NSObject, XMLParserDelegate {
             let others = Set(g.members.map(\.name)).subtracting([coord.name])
                 .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             let names = [coord.name] + others
-            return SonosClient.Group(speaker: SonosSpeaker(name: names.joined(separator: " + "), ip: coord.ip),
+            return SonosClient.Group(speaker: SonosSpeaker(name: names.joined(separator: " + "), ip: coord.ip, uuid: coord.uuid),
                                      memberIPs: g.members.map(\.ip))
         }
     }

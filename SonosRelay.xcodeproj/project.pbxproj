@@ -9,31 +9,45 @@
 /* Begin PBXBuildFile section */
 		18F6162C17417F660F223182 /* SonosRelayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C964CCF32056C4C1944EFB4 /* SonosRelayApp.swift */; };
 		250D5B4065660CAFED409B4A /* RAOPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0672E937AC718A93977B9B65 /* RAOPServer.swift */; };
+		442A44618053F5AF394DCE4E /* AACDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8CE50E445E88F762884BD1C /* AACDecoder.swift */; };
 		50955BD5E1471464C77967A7 /* UDPSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95FF449E46AF15CEFD5CB473 /* UDPSocket.swift */; };
+		71514F39B6646A311E4E158C /* WebControlServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 385F22383AF72478AF187755 /* WebControlServer.swift */; };
 		74E8ADB051B3B3235BFD18B3 /* RAOPKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DEC60FA3E8C2535060367E4 /* RAOPKey.swift */; };
-		78A076C4FFE74EA40B8C9882 /* LocalPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B73BE60794F5BEBEF24DB205 /* LocalPlayer.swift */; };
+		9262B2141B507E2EFF0CD333 /* SRP.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2133E1512D9E1704D599370 /* SRP.swift */; };
+		A4F8CF2FAED27F03704227DB /* GroupRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4771CBE498CE67E7925273BD /* GroupRelay.swift */; };
+		A6568DF581BEAF21BEBD5408 /* HAPPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E78634CDEA2C4A88623A55 /* HAPPairing.swift */; };
 		B84B9C74274AA9591E630B08 /* ALACDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA345A1A06EFE582B123AFB /* ALACDecoder.swift */; };
 		B99338FB52EA9CAF44251348 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E6D11E2D3FEFB705648D9D4 /* ContentView.swift */; };
 		CDB499AA0C9A7A61F17FE5A7 /* RelayStreamer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 475E712691991E7DC957D727 /* RelayStreamer.swift */; };
+		D5B71EB67D68357BDFE93FA3 /* WebPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C1679DD12C0FDDAB34CC26 /* WebPage.swift */; };
 		D751CFC6274F6BC16A6CF3D1 /* BuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEABCEB88D7C02C1DB71BC6A /* BuildInfo.swift */; };
+		D87677AAD0732F767845911A /* AirPlay2Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61830506BAC065502AED8F05 /* AirPlay2Server.swift */; };
 		DDFE899DDCDF8C6A8E69392F /* SonosClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46EA49C7A6E4A90A3A8B5336 /* SonosClient.swift */; };
+		E00E3C6B9BE3956D71DB6BA3 /* FairPlaySetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB41AB26D952400E72852515 /* FairPlaySetup.swift */; };
 		E3DE26C91A2648F1D3426FC8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D9D07684F3A0CD12BE6F8C7 /* Assets.xcassets */; };
 		F57C03B42357AF450003ECD9 /* RelayModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEB0720A21B01A6A89631C25 /* RelayModel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0672E937AC718A93977B9B65 /* RAOPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAOPServer.swift; sourceTree = "<group>"; };
+		385F22383AF72478AF187755 /* WebControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebControlServer.swift; sourceTree = "<group>"; };
+		43C1679DD12C0FDDAB34CC26 /* WebPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPage.swift; sourceTree = "<group>"; };
 		46EA49C7A6E4A90A3A8B5336 /* SonosClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SonosClient.swift; sourceTree = "<group>"; };
 		475E712691991E7DC957D727 /* RelayStreamer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayStreamer.swift; sourceTree = "<group>"; };
+		4771CBE498CE67E7925273BD /* GroupRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRelay.swift; sourceTree = "<group>"; };
 		4DEC60FA3E8C2535060367E4 /* RAOPKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAOPKey.swift; sourceTree = "<group>"; };
+		52E78634CDEA2C4A88623A55 /* HAPPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HAPPairing.swift; sourceTree = "<group>"; };
+		61830506BAC065502AED8F05 /* AirPlay2Server.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlay2Server.swift; sourceTree = "<group>"; };
 		6C964CCF32056C4C1944EFB4 /* SonosRelayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SonosRelayApp.swift; sourceTree = "<group>"; };
 		7EA345A1A06EFE582B123AFB /* ALACDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ALACDecoder.swift; sourceTree = "<group>"; };
 		8D9D07684F3A0CD12BE6F8C7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		8E6D11E2D3FEFB705648D9D4 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		95FF449E46AF15CEFD5CB473 /* UDPSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UDPSocket.swift; sourceTree = "<group>"; };
 		A5A25ADD84751A7EC1838411 /* SonosRelay.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SonosRelay.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B73BE60794F5BEBEF24DB205 /* LocalPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlayer.swift; sourceTree = "<group>"; };
+		BB41AB26D952400E72852515 /* FairPlaySetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FairPlaySetup.swift; sourceTree = "<group>"; };
 		CEABCEB88D7C02C1DB71BC6A /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.swift; sourceTree = "<group>"; };
+		D2133E1512D9E1704D599370 /* SRP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SRP.swift; sourceTree = "<group>"; };
+		F8CE50E445E88F762884BD1C /* AACDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AACDecoder.swift; sourceTree = "<group>"; };
 		FEB0720A21B01A6A89631C25 /* RelayModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayModel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -41,13 +55,19 @@
 		3B675A24212AB10274E50BCF /* Engine */ = {
 			isa = PBXGroup;
 			children = (
+				F8CE50E445E88F762884BD1C /* AACDecoder.swift */,
+				61830506BAC065502AED8F05 /* AirPlay2Server.swift */,
 				7EA345A1A06EFE582B123AFB /* ALACDecoder.swift */,
-				B73BE60794F5BEBEF24DB205 /* LocalPlayer.swift */,
+				BB41AB26D952400E72852515 /* FairPlaySetup.swift */,
+				52E78634CDEA2C4A88623A55 /* HAPPairing.swift */,
 				4DEC60FA3E8C2535060367E4 /* RAOPKey.swift */,
 				0672E937AC718A93977B9B65 /* RAOPServer.swift */,
 				475E712691991E7DC957D727 /* RelayStreamer.swift */,
 				46EA49C7A6E4A90A3A8B5336 /* SonosClient.swift */,
+				D2133E1512D9E1704D599370 /* SRP.swift */,
 				95FF449E46AF15CEFD5CB473 /* UDPSocket.swift */,
+				385F22383AF72478AF187755 /* WebControlServer.swift */,
+				43C1679DD12C0FDDAB34CC26 /* WebPage.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -66,6 +86,7 @@
 				8D9D07684F3A0CD12BE6F8C7 /* Assets.xcassets */,
 				CEABCEB88D7C02C1DB71BC6A /* BuildInfo.swift */,
 				8E6D11E2D3FEFB705648D9D4 /* ContentView.swift */,
+				4771CBE498CE67E7925273BD /* GroupRelay.swift */,
 				FEB0720A21B01A6A89631C25 /* RelayModel.swift */,
 				6C964CCF32056C4C1944EFB4 /* SonosRelayApp.swift */,
 				3B675A24212AB10274E50BCF /* Engine */,
@@ -175,17 +196,24 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				442A44618053F5AF394DCE4E /* AACDecoder.swift in Sources */,
 				B84B9C74274AA9591E630B08 /* ALACDecoder.swift in Sources */,
+				D87677AAD0732F767845911A /* AirPlay2Server.swift in Sources */,
 				D751CFC6274F6BC16A6CF3D1 /* BuildInfo.swift in Sources */,
 				B99338FB52EA9CAF44251348 /* ContentView.swift in Sources */,
-				78A076C4FFE74EA40B8C9882 /* LocalPlayer.swift in Sources */,
+				E00E3C6B9BE3956D71DB6BA3 /* FairPlaySetup.swift in Sources */,
+				A4F8CF2FAED27F03704227DB /* GroupRelay.swift in Sources */,
+				A6568DF581BEAF21BEBD5408 /* HAPPairing.swift in Sources */,
 				74E8ADB051B3B3235BFD18B3 /* RAOPKey.swift in Sources */,
 				250D5B4065660CAFED409B4A /* RAOPServer.swift in Sources */,
 				F57C03B42357AF450003ECD9 /* RelayModel.swift in Sources */,
 				CDB499AA0C9A7A61F17FE5A7 /* RelayStreamer.swift in Sources */,
+				9262B2141B507E2EFF0CD333 /* SRP.swift in Sources */,
 				DDFE899DDCDF8C6A8E69392F /* SonosClient.swift in Sources */,
 				18F6162C17417F660F223182 /* SonosRelayApp.swift in Sources */,
 				50955BD5E1471464C77967A7 /* UDPSocket.swift in Sources */,
+				71514F39B6646A311E4E158C /* WebControlServer.swift in Sources */,
+				D5B71EB67D68357BDFE93FA3 /* WebPage.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -275,7 +303,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = SonosRelay;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
-				INFOPLIST_KEY_NSBonjourServices = _raop._tcp;
+				INFOPLIST_KEY_NSBonjourServices = "_raop._tcp _airplay._tcp";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SonosRelay se déclare comme récepteur AirPlay sur le réseau local et envoie le son aux enceintes Sonos.";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
@@ -300,7 +328,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = SonosRelay;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
-				INFOPLIST_KEY_NSBonjourServices = _raop._tcp;
+				INFOPLIST_KEY_NSBonjourServices = "_raop._tcp _airplay._tcp";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SonosRelay se déclare comme récepteur AirPlay sur le réseau local et envoie le son aux enceintes Sonos.";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";

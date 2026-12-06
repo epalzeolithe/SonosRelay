@@ -50,7 +50,7 @@ nonisolated struct ALACConfig {
     }
 }
 
-private nonisolated struct ALACInputContext {
+nonisolated struct ALACInputContext {
     var ptr: UnsafeMutableRawPointer
     var size: UInt32
     var used: Bool
@@ -58,7 +58,7 @@ private nonisolated struct ALACInputContext {
     var desc: AudioStreamPacketDescription
 }
 
-private nonisolated func alacInputProc(_ converter: AudioConverterRef,
+nonisolated func alacInputProc(_ converter: AudioConverterRef,
                                        _ ioPackets: UnsafeMutablePointer<UInt32>,
                                        _ ioData: UnsafeMutablePointer<AudioBufferList>,
                                        _ outDesc: UnsafeMutablePointer<UnsafeMutablePointer<AudioStreamPacketDescription>?>?,
