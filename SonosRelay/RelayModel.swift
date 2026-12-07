@@ -199,8 +199,8 @@ final class RelayModel {
         case "stop": stop()
         case "scan": scan()
         case "protocol":
-            guard let v = c["value"] as? Int, v == 1 || v == 2, let g = groups.first(where: { $0.id == c["id"] as? String }) else { return false }
-            g.airplay2 = v == 2
+            guard let v = c["value"] as? Int, let mode = GroupRelay.Mode(rawValue: v), let g = groups.first(where: { $0.id == c["id"] as? String }) else { return false }
+            g.mode = mode
         case "control":
             let cmds: [String: DACPRemote.Command] = ["playpause": .playPause, "next": .next, "previous": .previous]
             guard let v = c["value"] as? String, let cmd = cmds[v], let g = groups.first(where: { $0.id == c["id"] as? String }), g.canControl else { return false }
@@ -222,7 +222,7 @@ final class RelayModel {
         }
         let list: [[String: Any]] = groups.map { g in
             var d: [String: Any] = [
-                "id": g.id, "name": g.name, "receiverName": g.receiverName, "port": g.port, "airplay2": g.airplay2,
+                "id": g.id, "name": g.name, "receiverName": g.receiverName, "port": g.port, "mode": g.mode.rawValue,
                 "state": state(g.state), "status": g.statusText, "streaming": g.streaming, "sonosStatus": g.sonosStatus,
                 "relayFormat": g.relayFormat, "sessions": g.sessionCount,
             ]

@@ -8,6 +8,9 @@ import Observation
 final class GroupRelay: Identifiable {
     enum State: Equatable { case stopped, starting, running, failed(String) }
 
+    /// R1 : AirPlay 1 → flux MP3 ; R3 : AirPlay 2 → AirPlay 2 (latence réduite). Le mode R2 (AirPlay 2 → flux MP3) est désactivé.
+    enum Mode: Int, CaseIterable { case r1 = 1, r3 = 3 }
+
     /// UUID du coordinateur Sonos.
     let id: String
     private(set) var name: String
@@ -18,9 +21,9 @@ final class GroupRelay: Identifiable {
     var port: UInt16 { UInt16(7100 + slot) }
     var streamPort: UInt16 { UInt16(8090 + slot) }
 
-    /// AirPlay 2 (appairage HomeKit, audio « buffered ») plutôt qu'AirPlay 1 (RAOP). Réglage propre au groupe.
-    var airplay2: Bool {
-        didSet { UserDefaults.standard.set(airplay2, forKey: "group.\(id).airplay2"); restartIfNeeded() }
+    /// Réglage propre au groupe.
+    var mode: Mode {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "group.\(id).mode"); applyLead(); restartIfNeeded() }
     }
 
     var state: State = .stopped
@@ -55,13 +58,16 @@ final class GroupRelay: Identifiable {
     private var sonosCommand: Task<Void, Never>?
     private var pendingVolume: Int?
     private var sendingVolume = false
-    private var announced: (name: String, airplay2: Bool)?
+    private var announced: (name: String, mode: Mode)?
 
     /// Nom annoncé sur le réseau : nom du groupe + suffixe du protocole.
-    var receiverName: String { name + (airplay2 ? "_R2" : "_R1") }
+    var receiverName: String { "\(name)_R\(mode == .r1 ? 1 : 2)" }
     var isActive: Bool { state == .running || state == .starting }
     var deliveredSeconds: Double { engine.relay.deliveredSeconds }
-    var relayFormat: String { engine.relay.usesMP3 ? "MP3 (ffmpeg)" : "WAV (ffmpeg introuvable)" }
+    var relayFormat: String {
+        if mode == .r3 { return "ALAC (AirPlay 2)" }
+        return engine.relay.usesMP3 ? "MP3 (ffmpeg)" : "WAV (ffmpeg introuvable)"
+    }
 
     var statusText: String {
         if streaming { return "Reçoit de \(clientName)" }
@@ -77,7 +83,9 @@ final class GroupRelay: Identifiable {
         id = speaker.uuid; name = speaker.name; ip = speaker.ip
         self.slot = slot
         self.model = model
-        airplay2 = UserDefaults.standard.object(forKey: "group.\(speaker.uuid).airplay2") as? Bool ?? true
+        let d = UserDefaults.standard
+        let legacy: Mode = d.object(forKey: "group.\(speaker.uuid).airplay2") as? Bool == false ? .r1 : .r3
+        mode = Mode(rawValue: d.integer(forKey: "group.\(speaker.uuid).mode")) ?? legacy
         // Identifiant réseau stable propre au groupe (adresse « MAC » locale dérivée de l'UUID).
         var b = Array(SHA256.hash(data: Data("SonosRelay.\(speaker.uuid)".utf8)).prefix(6))
         b[0] = (b[0] | 0x02) & 0xFE
@@ -85,11 +93,14 @@ final class GroupRelay: Identifiable {
         engine.relay = RelayStreamer(port: UInt16(8090 + slot))
         engine.group = self
         engine.relay.isEnabled = true
-        engine.server2.setLead(3)
+        applyLead()
         engine.relay.log = { [weak self] t in Task { @MainActor in self?.append(t) } }
     }
 
     func append(_ text: String) { model?.append("[\(name)] \(text)") }
+
+    /// Avance avec laquelle l'audio AirPlay 2 reçu est relayé : grande pour remplir le tampon MP3 de Sonos, minime en R3.
+    private func applyLead() { engine.server2.setLead(mode == .r3 ? 0.3 : 3) }
 
     // MARK: Cycle de vie
 
@@ -102,19 +113,20 @@ final class GroupRelay: Identifiable {
 
     private func startReceiver() {
         let n = receiverName
-        announced = (n, airplay2)
-        if airplay2 {
+        announced = (n, mode)
+        if mode != .r1 {
             engine.server2.start(name: n, deviceID: deviceID, port: port)
         } else {
             engine.server.start(name: n, deviceID: deviceID, port: port)
         }
-        append("Déclaration de « \(n) » (AirPlay \(airplay2 ? 2 : 1), port \(port))")
+        append("Déclaration de « \(n) » (mode R\(mode.rawValue), port \(port))")
     }
 
     /// Relance le récepteur seul (le serveur de flux reste en place) si le nom ou le protocole a changé.
     private func restartIfNeeded() {
-        guard isActive, let a = announced, a.name != receiverName || a.airplay2 != airplay2 else { return }
-        if a.airplay2 { engine.server2.stop() } else { engine.server.stop() }
+        guard isActive, let a = announced, a.name != receiverName || a.mode != mode else { return }
+        if streaming { sessionEnded() }
+        if a.mode != .r1 { engine.server2.stop() } else { engine.server.stop() }
         startReceiver()
     }
 
@@ -145,6 +157,7 @@ final class GroupRelay: Identifiable {
 
     func stop() {
         announced = nil
+        engine.takeSender()?.stop()
         engine.server.stop()
         engine.server2.stop()
         engine.relay.stopHTTP()
@@ -154,8 +167,10 @@ final class GroupRelay: Identifiable {
 
     /// Avant de quitter : arrête Sonos s'il joue encore notre flux, puis le récepteur.
     func stopForQuit() async {
-        await SonosClient.stopIfPlaying(marker: ":\(streamPort)/", on: playingIP ?? ip)
+        let direct = engine.sender != nil
+        if !direct { await SonosClient.stopIfPlaying(marker: ":\(streamPort)/", on: playingIP ?? ip) }
         stop()
+        if direct { try? await Task.sleep(for: .milliseconds(500)) } // le temps d'envoyer TEARDOWN
     }
 
     // MARK: Progression
@@ -180,6 +195,7 @@ final class GroupRelay: Identifiable {
         title = nil; artist = nil; album = nil; artwork = nil
         progressBase = nil; duration = nil; progressRunning = true
         append("Lecture depuis \(client)")
+        if mode == .r3 { startDirect(); return }
         engine.relay.beginSession()
         let chosen = ip
         guard let me = SonosClient.localIP(toward: chosen) else { sonosStatus = "Enceinte injoignable"; return }
@@ -207,6 +223,31 @@ final class GroupRelay: Identifiable {
         }
     }
 
+    /// R3 : connexion AirPlay 2 au coordinateur du groupe, qui reçoit ensuite l'audio décodé.
+    private func startDirect() {
+        engine.takeSender()?.stop()
+        let target = ip
+        let sender = AirPlay2Sender(host: target)
+        sender.log = { [weak self] t in Task { @MainActor in self?.append(t) } }
+        engine.sender = sender
+        sonosStatus = "Connexion AirPlay 2…"
+        let start = Date()
+        Task {
+            do {
+                try await sender.start(name: receiverName)
+                guard engine.sender === sender else { return }
+                playingIP = target
+                sonosStatus = "Lecture sur Sonos (AirPlay 2)"
+                append(String(format: "R3 : connecté à %@ en %.2f s, latence %.1f s", target, Date().timeIntervalSince(start), sender.latency))
+                flushVolume()
+            } catch {
+                guard engine.sender === sender else { return }
+                sonosStatus = "Erreur AirPlay 2"
+                append("R3 : \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Volume AirPlay (dB : -30…0, -144 = muet) → volume du groupe Sonos (0…100).
     fileprivate func airplayVolume(db: Float) {
         guard streaming else { return }
@@ -223,7 +264,12 @@ final class GroupRelay: Identifiable {
             while let v = pendingVolume {
                 let target = playingIP ?? ip
                 pendingVolume = nil
-                do { try await SonosClient.setGroupVolume(v, on: target) } catch { append("Volume Sonos : \(error.localizedDescription)") }
+                if let sender = engine.sender {
+                    // R3 : volume transmis dans la session AirPlay (0 → muet, sinon -30…0 dB).
+                    sender.setVolume(db: v == 0 ? -144 : -30 + 30 * Float(v) / 100)
+                } else {
+                    do { try await SonosClient.setGroupVolume(v, on: target) } catch { append("Volume Sonos : \(error.localizedDescription)") }
+                }
                 try? await Task.sleep(for: .milliseconds(150))
             }
             sendingVolume = false
@@ -247,6 +293,10 @@ final class GroupRelay: Identifiable {
         if let t = elapsed(at: Date()) { progressBase = t }
         progressDate = Date()
         progressRunning = playing
+        if let sender = engine.sender {
+            if !playing { sender.flush() }
+            return
+        }
         guard streaming, let target = playingIP, let uri = streamURI else { return }
         if !playing {
             guard !sonosPaused else { return }
@@ -305,14 +355,19 @@ final class GroupRelay: Identifiable {
         streamURI = nil
         sonosPaused = false
         pendingVolume = nil
-        engine.relay.endSession()
         sonosStatus = ""
+        if let sender = engine.takeSender() {
+            append("R3 : fin, \(sender.sentPackets) paquets envoyés, \(sender.resendRequests) demandes de retransmission")
+            sender.stop()
+            return
+        }
+        engine.relay.endSession()
         let marker = ":\(streamPort)/"
         Task { await SonosClient.stopIfPlaying(marker: marker, on: target) }
     }
 
     fileprivate func receiverState(_ st: RAOPServer.State, airplay2: Bool) {
-        guard self.airplay2 == airplay2 else { return }
+        guard (mode != .r1) == airplay2 else { return }
         switch st {
         case .stopped: state = .stopped
         case .starting: state = .starting
@@ -328,6 +383,16 @@ nonisolated fileprivate final class GroupEngine: RAOPServerDelegate {
     let server2 = AirPlay2Server()
     var relay = RelayStreamer(port: 8090)
     weak var group: GroupRelay?
+    private let lock = NSLock()
+    private var _sender: AirPlay2Sender?
+    /// Émetteur de la session R3 en cours (nil : l'audio part vers le flux HTTP).
+    var sender: AirPlay2Sender? {
+        get { lock.withLock { _sender } }
+        set { lock.withLock { _sender = newValue } }
+    }
+    func takeSender() -> AirPlay2Sender? {
+        lock.withLock { let s = _sender; _sender = nil; return s }
+    }
 
     init() {
         server.delegate = self
@@ -343,7 +408,7 @@ nonisolated fileprivate final class GroupEngine: RAOPServerDelegate {
     private func stateChanged(_ state: RAOPServer.State, airplay2: Bool) { main { $0.receiverState(state, airplay2: airplay2) } }
     func raopSessionStarted(client: String) { main { $0.sessionStarted(client: client) } }
     func raopSessionEnded() { main { $0.sessionEnded() } }
-    func raopPCM(_ pcm: Data) { relay.write(pcm) }
+    func raopPCM(_ pcm: Data) { if let sender { sender.write(pcm) } else { relay.write(pcm) } }
     func raopFlush() {}
     func raopVolume(db: Float) { main { $0.airplayVolume(db: db) } }
     func raopMetadata(title: String?, artist: String?, album: String?) {

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(RelayModel.self) private var model
+    /// Section Réglages dépliée (repliée par défaut, état mémorisé).
+    @AppStorage("settingsExpanded") private var settingsExpanded = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -61,32 +63,37 @@ struct ContentView: View {
                 }
             }
 
-            Section("Réglages") {
-                HStack(spacing: 16) {
-                    Toggle("Auto-démarrage", isOn: $model.autoStart)
-                    Toggle("Ouvrir à la connexion", isOn: $model.launchAtLogin)
-                    Toggle("Page web", isOn: $model.webEnabled)
-                    Spacer(minLength: 0)
-                }
-                .toggleStyle(.checkbox)
-                if model.webEnabled {
-                    LabeledContent("Adresse web") {
-                        HStack(spacing: 6) {
-                            Text(model.webURL).textSelection(.enabled)
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(model.webURL, forType: .string)
-                            } label: {
-                                Image(systemName: "doc.on.doc")
+            Section {
+                DisclosureGroup(isExpanded: $settingsExpanded) {
+                    Group {
+                        Toggle(isOn: $model.autoStart) { settingLabel("Auto-démarrage", "bolt.fill", .orange) }
+                        Toggle(isOn: $model.launchAtLogin) { settingLabel("Ouvrir à la connexion", "person.crop.circle.fill", .indigo) }
+                        Toggle(isOn: $model.webEnabled) { settingLabel("Page web", "globe", .teal) }
+                    }
+                    .toggleStyle(.switch)
+                    if model.webEnabled {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                Text(model.webURL).textSelection(.enabled)
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(model.webURL, forType: .string)
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Copier l'adresse")
+                                if let url = URL(string: model.webURL) {
+                                    Link(destination: url) { Image(systemName: "safari") }
+                                        .help("Ouvrir dans le navigateur")
+                                }
                             }
-                            .buttonStyle(.borderless)
-                            .help("Copier l'adresse")
-                            if let url = URL(string: model.webURL) {
-                                Link(destination: url) { Image(systemName: "safari") }
-                                    .help("Ouvrir dans le navigateur")
-                            }
+                        } label: {
+                            settingLabel("Adresse web", "link", .blue)
                         }
                     }
+                } label: {
+                    Label("Réglages", systemImage: "gearshape")
                 }
             }
 
@@ -117,6 +124,18 @@ struct ContentView: View {
         .onChange(of: model.logExpanded) { _, expanded in resizeWindow(by: expanded ? Self.logHeight : -Self.logHeight) }
     }
 
+    /// Libellé de réglage avec pastille colorée, à la manière des Réglages Système.
+    private func settingLabel(_ title: String, _ symbol: String, _ tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(tint.gradient, in: .rect(cornerRadius: 5))
+            Text(title)
+        }
+    }
+
     /// Hauteur de la zone du journal déplié ; la fenêtre grandit / rétrécit de cette valeur.
     static let logHeight: CGFloat = 190
 
@@ -143,58 +162,85 @@ struct ContentView: View {
     /// Un groupe Sonos : état, protocole (réglage propre au groupe) et lecture en cours.
     private func groupRow(_ group: GroupRelay) -> some View {
         @Bindable var g = group
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Circle().fill(color(for: group)).frame(width: 7, height: 7)
-                Text(group.name).font(.headline).lineLimit(1)
+        let tint = color(for: group)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: group.streaming ? "hifispeaker.fill" : "hifispeaker")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(tint)
+                    .symbolEffect(.pulse, isActive: group.streaming)
+                    .frame(width: 32, height: 32)
+                    .background(tint.opacity(0.14), in: .rect(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.name).font(.headline).lineLimit(1)
+                    HStack(spacing: 6) {
+                        statusBadge(group.statusText, tint: tint)
+                        Text(group.receiverName).textSelection(.enabled)
+                        if !group.sonosStatus.isEmpty { Text("·"); Text(group.sonosStatus) }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
                 Spacer()
-                Picker("Protocole", selection: $g.airplay2) {
-                    Text("AirPlay 1").tag(false)
-                    Text("AirPlay 2").tag(true)
+                Picker("Mode", selection: $g.mode) {
+                    Text("AirPlay 1").tag(GroupRelay.Mode.r1)
+                    Text("AirPlay 2").tag(GroupRelay.Mode.r3)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .help("AirPlay 1 → MP3 · AirPlay 2 → AirPlay 2 (latence réduite)")
             }
-            HStack(spacing: 6) {
-                Text(group.receiverName).textSelection(.enabled)
-                Text("·")
-                Text(group.statusText)
-                if !group.sonosStatus.isEmpty { Text("·"); Text(group.sonosStatus) }
+            if group.streaming, let t = group.title {
+                Label([t, group.artist].compactMap(\.self).joined(separator: " — "), systemImage: "music.note")
+                    .font(.caption)
+                    .lineLimit(1)
+                    .padding(.leading, 42)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 if group.streaming && group.canControl {
-                    HStack(spacing: 8) {
-                        Button { group.control(.previous) } label: { Image(systemName: "backward.fill") }
-                            .help("Piste précédente")
-                        Button { group.control(.playPause) } label: {
-                            Image(systemName: group.isPlaying ? "pause.fill" : "play.fill").frame(width: 14)
+                    GlassEffectContainer(spacing: 4) {
+                        HStack(spacing: 4) {
+                            Button { group.control(.previous) } label: { Image(systemName: "backward.fill") }
+                                .help("Piste précédente")
+                            Button { group.control(.playPause) } label: {
+                                Image(systemName: group.isPlaying ? "pause.fill" : "play.fill")
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                            .help(group.isPlaying ? "Pause" : "Lecture")
+                            Button { group.control(.next) } label: { Image(systemName: "forward.fill") }
+                                .help("Piste suivante")
                         }
-                        .help(group.isPlaying ? "Pause" : "Lecture")
-                        Button { group.control(.next) } label: { Image(systemName: "forward.fill") }
-                            .help("Piste suivante")
                     }
-                    .buttonStyle(.borderless)
-                    .padding(.trailing, 6)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .padding(.trailing, 4)
                 }
-                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
                 Slider(value: Binding(get: { Double(group.volume ?? 0) }, set: { group.setVolume(Int($0.rounded())) }),
                        in: 0...100)
                     .controlSize(.small)
                     .disabled(group.volume == nil)
+                Image(systemName: "speaker.wave.3.fill").font(.caption).foregroundStyle(.secondary)
                 Text(group.volume.map(String.init) ?? "–")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     .frame(width: 24, alignment: .trailing)
             }
-            if group.streaming, let t = group.title {
-                Text([t, group.artist].compactMap(\.self).joined(separator: " — "))
-                    .font(.caption).lineLimit(1)
-            }
+            .padding(.leading, 42)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .animation(.smooth, value: group.streaming)
+    }
+
+    /// Pastille d'état colorée.
+    private func statusBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(tint.opacity(0.14), in: .capsule)
     }
 
     private var logContent: some View {
@@ -225,20 +271,15 @@ struct ContentView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: "airplayaudio")
-                .font(.title2)
+                .font(.system(size: 20, weight: .semibold))
                 .symbolEffect(.pulse, isActive: model.streaming)
-                .foregroundStyle(statusColor)
-                .frame(width: 40, height: 40)
-                .glassEffect(.regular.tint(statusColor.opacity(0.15)), in: .circle)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("SonosRelay").font(.headline)
-                HStack(spacing: 5) {
-                    Circle().fill(statusColor).frame(width: 6, height: 6)
-                    Text(model.statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(statusColor.gradient, in: .rect(cornerRadius: 12))
+                .shadow(color: statusColor.opacity(0.35), radius: 6, y: 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("SonosRelay").font(.system(.title3, design: .rounded, weight: .bold))
+                statusBadge(model.statusText, tint: statusColor)
             }
             Spacer()
             Button {
@@ -284,8 +325,24 @@ struct ContentView: View {
         .scrollIndicators(.never)
         .frame(width: 228)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(.background.secondary)
+        .background { ambientBackground(playing.first?.artwork) }
         .animation(.smooth, value: playing.map(\.id))
+    }
+
+    /// Fond du volet : pochette en cours très floutée, ou fond neutre.
+    private func ambientBackground(_ artwork: Data?) -> some View {
+        ZStack {
+            Rectangle().fill(.background.secondary)
+            if let artwork, let img = NSImage(data: artwork) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 60)
+                    .opacity(0.55)
+                    .transition(.opacity)
+            }
+        }
+        .clipped()
     }
 
     private func nowPlayingCard(_ g: GroupRelay?) -> some View {
@@ -302,12 +359,13 @@ struct ContentView: View {
                 }
             }
             .frame(width: 196, height: 196)
-            .clipShape(.rect(cornerRadius: 14))
-            .shadow(color: .black.opacity(g?.artwork == nil ? 0 : 0.25), radius: 10, y: 4)
+            .clipShape(.rect(cornerRadius: 18))
+            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.12)) }
+            .shadow(color: .black.opacity(g?.artwork == nil ? 0 : 0.3), radius: 16, y: 8)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(g != nil ? (g?.title ?? "Lecture en cours") : "Aucune lecture")
-                    .font(.headline)
+                    .font(.system(.headline, design: .rounded))
                     .lineLimit(2)
                 if let g {
                     Text(g.name).font(.caption).foregroundStyle(.tint).lineLimit(1)
@@ -328,13 +386,21 @@ struct ContentView: View {
         if g.progressBase != nil {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 if let t = g.elapsed(at: ctx.date) {
-                    HStack(spacing: 4) {
-                        Text(Self.mmss(t))
-                        if let d = g.duration { Text("/ " + Self.mmss(d)).foregroundStyle(.tertiary) }
+                    VStack(spacing: 4) {
+                        if let d = g.duration, d > 0 {
+                            ProgressView(value: min(t, d), total: d)
+                                .progressViewStyle(.linear)
+                                .controlSize(.small)
+                        }
+                        HStack {
+                            Text(Self.mmss(t))
+                            Spacer()
+                            if let d = g.duration { Text(Self.mmss(d)).foregroundStyle(.tertiary) }
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 2)
+                    .padding(.top, 6)
                 }
             }
         }
@@ -363,3 +429,4 @@ struct ContentView: View {
         }
     }
 }
+
