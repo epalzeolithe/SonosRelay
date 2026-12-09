@@ -26,6 +26,11 @@ final class GroupRelay: Identifiable {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "group.\(id).mode"); applyLead(); restartIfNeeded() }
     }
 
+    /// R3 : délai (s) entre l'envoi et la lecture par l'enceinte. Pris en compte à la prochaine session ; trop court, le son saute.
+    var delay: Double {
+        didSet { UserDefaults.standard.set(delay, forKey: "group.\(id).delay") }
+    }
+
     var state: State = .stopped
     var streaming = false
     var clientName = ""
@@ -86,6 +91,7 @@ final class GroupRelay: Identifiable {
         let d = UserDefaults.standard
         let legacy: Mode = d.object(forKey: "group.\(speaker.uuid).airplay2") as? Bool == false ? .r1 : .r3
         mode = Mode(rawValue: d.integer(forKey: "group.\(speaker.uuid).mode")) ?? legacy
+        delay = d.object(forKey: "group.\(speaker.uuid).delay") as? Double ?? 0.5
         // Identifiant réseau stable propre au groupe (adresse « MAC » locale dérivée de l'UUID).
         var b = Array(SHA256.hash(data: Data("SonosRelay.\(speaker.uuid)".utf8)).prefix(6))
         b[0] = (b[0] | 0x02) & 0xFE
@@ -227,7 +233,7 @@ final class GroupRelay: Identifiable {
     private func startDirect() {
         engine.takeSender()?.stop()
         let target = ip
-        let sender = AirPlay2Sender(host: target)
+        let sender = AirPlay2Sender(host: target, latency: delay)
         sender.log = { [weak self] t in Task { @MainActor in self?.append(t) } }
         engine.sender = sender
         sonosStatus = "Connexion AirPlay 2…"

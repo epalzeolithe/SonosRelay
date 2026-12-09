@@ -228,6 +228,18 @@ struct ContentView: View {
                     .frame(width: 24, alignment: .trailing)
             }
             .padding(.leading, 42)
+            if group.mode == .r3 {
+                HStack(spacing: 8) {
+                    Image(systemName: "timer").font(.caption).foregroundStyle(.secondary)
+                    Slider(value: $g.delay, in: 0.2...2, step: 0.1)
+                        .controlSize(.small)
+                    Text(String(format: "%.1f s", group.delay))
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                }
+                .padding(.leading, 42)
+                .help("Délai AirPlay 2 : plus court = moins de retard, mais le son peut sauter. Pris en compte à la prochaine lecture.")
+            }
         }
         .padding(.vertical, 4)
         .animation(.smooth, value: group.streaming)
