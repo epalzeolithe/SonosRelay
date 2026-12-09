@@ -357,7 +357,7 @@ final class GroupRelay: Identifiable {
         pendingVolume = nil
         sonosStatus = ""
         if let sender = engine.takeSender() {
-            append("R3 : fin, \(sender.sentPackets) paquets envoyés, \(sender.resendRequests) demandes de retransmission")
+            append("R3 : fin, \(sender.sentPackets) paquets envoyés")
             sender.stop()
             return
         }

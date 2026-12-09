@@ -330,12 +330,34 @@ nonisolated final class AirPlay2Session {
 
     private static let quiet: Set<String> = ["/feedback", "/command"]
 
+    /// Diagnostic : contenu complet des requêtes de session envoyées par l'émetteur (clés de chiffrement masquées),
+    /// pour pouvoir imiter son séquencement dans l'émetteur R3.
+    private func dumpForDiagnosis(_ req: Request) {
+        guard ["SETUP", "SETPEERS", "SETPEERSX", "SETRATEANCHORTIME", "RECORD", "FLUSHBUFFERED"].contains(req.method) else { return }
+        func clean(_ v: Any) -> Any {
+            if let d = v as? [String: Any] {
+                return d.reduce(into: [String: Any]()) { $0[$1.key] = ["shk", "ekey", "eiv"].contains($1.key) ? "<masqué>" : clean($1.value) }
+            }
+            if let a = v as? [Any] { return a.map(clean) }
+            if let d = v as? Data { return "<\(d.count) octets>" }
+            return v
+        }
+        let extra = req.headers.filter { !["user-agent", "cseq", "content-length", "content-type", "dacp-id", "active-remote", "client-instance"].contains($0.key) }
+        var line = "AirPlay 2 [diag] \(req.method)"
+        if !extra.isEmpty { line += " en-têtes \(extra)" }
+        if !req.body.isEmpty, let o = try? PropertyListSerialization.propertyList(from: req.body, format: nil) {
+            line += " corps \(clean(o))"
+        }
+        delegate?.raopLog(String(line.replacingOccurrences(of: "\n", with: " ").prefix(2500)))
+    }
+
     private func handle(_ req: Request) {
         if !["SET_PARAMETER", "GET_PARAMETER"].contains(req.method), !Self.quiet.contains(req.path) {
             delegate?.raopLog("AirPlay 2 : \(req.method) \(req.path)")
         }
         if let ua = req.headers["user-agent"], clientName == "AirPlay" { clientName = ua }
         if let r = DACPRemote(headers: req.headers), r.key != remoteKey { remoteKey = r.key; delegate?.raopRemote(r) }
+        dumpForDiagnosis(req)
         switch (req.method, req.path) {
         case ("GET", "/info"): info(req)
         case ("POST", "/pair-setup"):

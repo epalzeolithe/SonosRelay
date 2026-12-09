@@ -2,8 +2,102 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Émetteur AirPlay 2 « temps réel » (mode R3) : appairage transitoire, canal RTSP chiffré, flux type 96
-/// (ALAC non compressé, chiffré ChaCha20-Poly1305), horloge NTP, paquets de synchronisation et retransmissions.
+/// Suiveur d'horloge PTP (IEEE 1588 / gPTP, unicast, UDP 319 et 320), partagé par tous les émetteurs : les ports ne
+/// s'ouvrent qu'une fois. Les enceintes AirPlay 2 en mode « buffered » sont maîtres de l'horloge : on lit leurs Follow_Up
+/// pour savoir quelle heure il est chez elles, et l'ancre de lecture (SETRATEANCHORTIME) est exprimée sur leur horloge.
+nonisolated final class PTPClock {
+    struct Failure: LocalizedError { let errorDescription: String? }
+    /// Horloge d'une enceinte : son identifiant et l'écart « heure enceinte − temps monotone local ».
+    struct Master { let id: UInt64; let offset: Double }
+
+    static let shared = PTPClock()
+    /// Secondes monotones locales, à l'abri des corrections de l'horloge système.
+    private static var mono: Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
+    /// Identité annoncée aux enceintes dans le SETUP (nous ne jouons pas les maîtres).
+    let clockID = UInt64.random(in: 1...(1 << 62))
+    private let queue = DispatchQueue(label: "airplay2.ptp", qos: .userInteractive)
+    private var event: Int32 = -1, general: Int32 = -1
+    private var sources: [DispatchSourceRead] = []
+    private var peers: [String: Master?] = [:]
+
+    func add(peer ip: String) throws {
+        try queue.sync {
+            if peers.isEmpty { try open() }
+            peers[ip] = .some(nil)
+        }
+    }
+
+    func remove(peer ip: String) {
+        queue.sync {
+            peers[ip] = nil
+            if peers.isEmpty { close() }
+        }
+    }
+
+    /// Horloge de l'enceinte, dès qu'elle a envoyé un Follow_Up.
+    func master(of ip: String) -> Master? { queue.sync { peers[ip] ?? nil } }
+
+    /// Heure actuelle sur l'horloge de l'enceinte.
+    func now(of master: Master) -> Double { Self.mono + master.offset }
+
+    // MARK: Sockets
+
+    private func open() throws {
+        event = try Self.bind(319)
+        general = try Self.bind(320)
+        for fd in [event, general] {
+            let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            s.setEventHandler { [weak self] in self?.read(fd) }
+            s.resume()
+            sources.append(s)
+        }
+    }
+
+    private func close() {
+        sources.forEach { $0.cancel() }; sources.removeAll()
+        if event >= 0 { Darwin.close(event); event = -1 }
+        if general >= 0 { Darwin.close(general); general = -1 }
+    }
+
+    private static func bind(_ port: UInt16) throws -> Int32 {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        var s = sockaddr_in()
+        s.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); s.sin_family = sa_family_t(AF_INET)
+        s.sin_port = port.bigEndian; s.sin_addr.s_addr = INADDR_ANY
+        let ok = withUnsafePointer(to: &s) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard ok == 0 else {
+            let e = errno
+            Darwin.close(fd)
+            throw Failure(errorDescription: "horloge PTP : port \(port) indisponible (\(String(cString: strerror(e))))")
+        }
+        return fd
+    }
+
+    /// Seuls les Follow_Up (type 8) nous servent : ils portent l'heure d'émission du Sync correspondant.
+    private func read(_ fd: Int32) {
+        var buf = [UInt8](repeating: 0, count: 512)
+        while true {
+            var from = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, MSG_DONTWAIT, $0, &len) } }
+            if n <= 0 { return }
+            let received = Self.mono
+            let ip = String(cString: inet_ntoa(from.sin_addr))
+            guard buf[0] & 0x0F == 8, n >= 44, peers[ip] != nil else { continue }
+            let secs = buf[34..<40].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            let nanos = buf[40..<44].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            let id = buf[20..<28].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            peers[ip] = .some(Master(id: id, offset: Double(secs) + Double(nanos) / 1e9 - received))
+        }
+    }
+}
+
+/// Émetteur AirPlay 2 « buffered » (mode R3) : appairage transitoire, canal RTSP chiffré, horloge PTP dont l'enceinte est le maître,
+/// flux type 103 (ALAC non compressé, chiffré ChaCha20-Poly1305, envoyé sur TCP) cadencé par une ancre RTP ↔ horloge PTP.
+/// C'est le mode qu'utilise l'iPhone ; le mode « temps réel » (type 96) n'est plus joué par les Sonos.
 nonisolated final class AirPlay2Sender {
     struct Failure: LocalizedError { let errorDescription: String? }
 
@@ -12,13 +106,13 @@ nonisolated final class AirPlay2Sender {
 
     private let host: String
     private let port: UInt16
-    /// Délai entre l'envoi d'un échantillon et sa restitution par l'enceinte.
+    /// Délai entre l'envoi d'un échantillon et sa restitution par l'enceinte (marge de lecture, comme l'iPhone).
     let latency: Double
     var log: ((String) -> Void)?
 
-    /// Audio, synchronisation, réponses d'horloge.
+    /// Audio et ancres.
     private let queue = DispatchQueue(label: "airplay2.sender", qos: .userInteractive)
-    /// Requêtes RTSP (bloquantes) : séparées pour que l'horloge réponde pendant un SETUP.
+    /// Requêtes RTSP (bloquantes) : séparées pour ne pas retarder l'audio.
     private let rtsp = DispatchQueue(label: "airplay2.sender.rtsp")
 
     // Côté `rtsp`
@@ -32,30 +126,24 @@ nonisolated final class AirPlay2Sender {
     private var feedback: DispatchSourceTimer?
 
     // Côté `queue`
-    private var timing: UDPSocket?
-    private var control: UDPSocket?
-    private var audio: UDPSocket?
-    private var peer = sockaddr_storage()
-    private var dataPort: UInt16 = 0
-    private var controlPort: UInt16 = 0
+    private var dataFD: Int32 = -1
     private var key = SymmetricKey(size: .bits256)
     private var ready = false
     private var stopped = false
-    private var sync: DispatchSourceTimer?
     private var pending = Data()
-    private var seq = UInt16.random(in: 0...UInt16.max)
+    /// Numéro de séquence sur 23 bits (comme l'iPhone).
+    private var seq: UInt32 = UInt32.random(in: 0...0x3F_FFFF)
     /// Horodatage RTP du prochain paquet.
     private var head: UInt32 = 0
+    /// Une nouvelle ancre est nécessaire avant le prochain paquet (après un vidage).
+    private var needsAnchor = false
+    private var writeFailed = false
     private let rtpBase = UInt32.random(in: 0...UInt32.max)
     private let clockBase = DispatchTime.now().uptimeNanoseconds
-    private let wallBase = Date().timeIntervalSince1970
     private let ssrc = UInt32.random(in: 1...UInt32.max)
     private var counter: UInt64 = 0
-    private var first = true
-    private var history: [UInt16: Data] = [:]
     private(set) var sentPackets = 0
-    private(set) var timingRequests = 0
-    private(set) var resendRequests = 0
+    private var peered = false
 
     init(host: String, port: UInt16 = 7000, latency: Double = 0.5) {
         self.host = host
@@ -76,7 +164,6 @@ nonisolated final class AirPlay2Sender {
     func stop() {
         queue.async { [self] in
             stopped = true; ready = false
-            sync?.cancel(); sync = nil
         }
         rtsp.async { [self] in
             if channel != nil, !url.isEmpty { _ = try? request("TEARDOWN", url) }
@@ -89,21 +176,21 @@ nonisolated final class AirPlay2Sender {
         eventSource?.cancel(); eventSource = nil
         if fd >= 0 { Darwin.close(fd); fd = -1 }
         channel = nil
+        if peered { PTPClock.shared.remove(peer: host); peered = false }
         queue.async { [self] in
-            sync?.cancel(); sync = nil; ready = false
-            timing?.close(); control?.close(); audio?.close()
-            timing = nil; control = nil; audio = nil
+            ready = false
+            if dataFD >= 0 { Darwin.close(dataFD); dataFD = -1 }
         }
     }
 
     // MARK: - Audio
 
-    /// PCM 16 bits stéréo 44,1 kHz petit-boutiste. Les données reçues avant la fin de la connexion sont gardées (2 s au plus).
+    /// PCM 16 bits stéréo 44,1 kHz petit-boutiste. Les données reçues avant la fin de la connexion sont gardées (5 s au plus).
     func write(_ pcm: Data) {
         queue.async { [self] in
             guard !stopped else { return }
             pending.append(pcm)
-            let limit = Int(Self.sampleRate) * 8
+            let limit = Int(Self.sampleRate) * 4 * 5
             if !ready {
                 if pending.count > limit { pending.removeFirst(pending.count - limit) }
                 return
@@ -116,14 +203,15 @@ nonisolated final class AirPlay2Sender {
     func flush() {
         queue.async { [self] in
             pending.removeAll()
-            history.removeAll()
             guard ready else { return }
-            let s = seq, t = nowRTP
-            head = t
-            first = true
+            let s = seq, t = head
+            needsAnchor = true
             rtsp.async { [self] in
-                do { _ = try request("FLUSH", url, headers: ["RTP-Info": "seq=\(s);rtptime=\(t)"]) }
-                catch { log?("R3 : FLUSH refusé (\(error.localizedDescription))") }
+                do {
+                    _ = try request("SETRATEANCHORTIME", url, body: Self.plistData(["rate": 0]), type: "application/x-apple-binary-plist")
+                    _ = try request("FLUSHBUFFERED", url, body: Self.plistData(["flushUntilSeq": Int(s), "flushUntilTS": Int(t)]),
+                                    type: "application/x-apple-binary-plist")
+                } catch { log?("R3 : FLUSH refusé (\(error.localizedDescription))") }
             }
         }
     }
@@ -139,18 +227,39 @@ nonisolated final class AirPlay2Sender {
         }
     }
 
-    private var elapsed: Double { Double(DispatchTime.now().uptimeNanoseconds - clockBase) / 1e9 }
-    private var nowRTP: UInt32 { rtpBase &+ UInt32(truncatingIfNeeded: Int64(elapsed * Self.sampleRate)) }
-    private var ntpNow: UInt64 {
-        let t = wallBase + elapsed + 2_208_988_800
-        return UInt64(t) << 32 | UInt64((t - floor(t)) * 4_294_967_296)
+    private var nowRTP: UInt32 {
+        rtpBase &+ UInt32(truncatingIfNeeded: Int64(Double(DispatchTime.now().uptimeNanoseconds - clockBase) / 1e9 * Self.sampleRate))
+    }
+
+    /// Corps d'un SETRATEANCHORTIME : « l'échantillon `rtp` est joué à l'instant présent + latence », sur l'horloge de l'enceinte.
+    private func anchorBody(rtp: UInt32) throws -> Data {
+        guard let master = PTPClock.shared.master(of: host) else { throw Failure(errorDescription: "horloge de l'enceinte inconnue") }
+        let play = PTPClock.shared.now(of: master) + latency
+        let secs = floor(play)
+        let frac = UInt64(min(play - secs, 0.999_999_999) * 18_446_744_073_709_551_615.0)
+        return try Self.plistData([
+            "rate": 1, "rtpTime": Int(rtp), "networkTimeSecs": Int(secs), "networkTimeFlags": 0,
+            "networkTimeFrac": NSNumber(value: Int64(bitPattern: frac)),   // l'iPhone l'envoie signé
+            "networkTimeTimelineID": NSNumber(value: master.id),
+        ])
     }
 
     private func drain() {
         let bytes = Self.framesPerPacket * 4
+        guard pending.count >= bytes else { return }
+        // Trou (pause, piste suivante, réseau) : les paquets suivants arriveraient en retard sur l'ancre, on en pose une nouvelle.
+        let behind = Int32(bitPattern: nowRTP &- head)
+        if needsAnchor || behind > Int32(latency * Self.sampleRate / 2) {
+            needsAnchor = false
+            head = nowRTP
+            if let body = try? anchorBody(rtp: head) {
+                rtsp.async { [self] in
+                    do { _ = try request("SETRATEANCHORTIME", url, body: body, type: "application/x-apple-binary-plist") }
+                    catch { log?("R3 : ancre refusée (\(error.localizedDescription))") }
+                }
+            }
+        }
         var offset = 0
-        // Après un trou (pause, piste suivante), on repart de l'instant présent.
-        if pending.count >= bytes, Int32(bitPattern: head &- nowRTP) < 0 { head = nowRTP; first = true }
         while pending.count - offset >= bytes {
             let s = pending.startIndex + offset
             send(Data(pending[s..<s + bytes]))
@@ -160,22 +269,35 @@ nonisolated final class AirPlay2Sender {
     }
 
     private func send(_ pcm: Data) {
-        if first { sendSync(first: true) }
-        var header = Data([0x80, first ? 0xE0 : 0x60])
-        header.appendBE(seq)
+        var header = Data([0x80, UInt8((seq >> 16) & 0x7F), UInt8((seq >> 8) & 255), UInt8(seq & 255)])
         header.appendBE(head)
         header.appendBE(ssrc)
         let nonce = withUnsafeBytes(of: counter.littleEndian) { Data($0) }
         guard let box = try? ChaChaPoly.seal(Self.alac(pcm), using: key, nonce: HAPCrypto.nonce(nonce), authenticating: header[4..<12]) else { return }
-        let packet = header + box.ciphertext + box.tag + nonce
-        audio?.send(packet, to: peer, port: dataPort)
-        history[seq] = packet
-        history[seq &- 512] = nil
+        var packet = Data()
+        packet.appendBE(UInt16(2 + header.count + box.ciphertext.count + 16 + 8))   // longueur totale, préfixe inclus
+        packet.append(header); packet.append(box.ciphertext); packet.append(box.tag); packet.append(nonce)
+        if !writeFailed, !writeAll(packet) {
+            writeFailed = true
+            log?("R3 : flux audio interrompu (\(String(cString: strerror(errno))))")
+        }
         counter += 1
-        seq &+= 1
+        seq = (seq + 1) & 0x7F_FFFF
         head &+= UInt32(Self.framesPerPacket)
         sentPackets += 1
-        first = false
+    }
+
+    private func writeAll(_ data: Data) -> Bool {
+        guard dataFD >= 0 else { return false }
+        return data.withUnsafeBytes { b in
+            var off = 0
+            while off < b.count {
+                let n = Darwin.write(dataFD, b.baseAddress! + off, b.count - off)
+                guard n > 0 else { return false }
+                off += n
+            }
+            return true
+        }
     }
 
     /// Trame ALAC « non compressée » : en-tête de 23 bits, échantillons gros-boutistes, marque de fin.
@@ -204,38 +326,6 @@ nonisolated final class AirPlay2Sender {
         return Data(out)
     }
 
-    /// Correspondance horloge ↔ RTP : « à l'instant NTP, l'enceinte joue (RTP − latence) ».
-    private func sendSync(first: Bool) {
-        let now = nowRTP
-        var p = Data([first ? 0x90 : 0x80, 0xD4, 0x00, 0x07])
-        p.appendBE(now &- UInt32(latency * Self.sampleRate))
-        p.appendBE(ntpNow)
-        p.appendBE(now)
-        control?.send(p, to: peer, port: controlPort)
-    }
-
-    private func answerTiming(_ p: Data, from: sockaddr_storage) {
-        guard p.count >= 32 else { return }
-        timingRequests += 1
-        let received = ntpNow
-        var r = Data([0x80, 0xD3, 0x00, 0x07, 0, 0, 0, 0])
-        r.append(p.subdata(in: p.startIndex + 24..<p.startIndex + 32))
-        r.appendBE(received)
-        r.appendBE(ntpNow)
-        let b = [UInt8](withUnsafeBytes(of: from) { Data($0) })
-        timing?.send(r, to: from, port: UInt16(b[2]) << 8 | UInt16(b[3]))
-    }
-
-    private func resend(_ p: Data) {
-        let b = [UInt8](p)
-        guard b.count >= 8, b[1] & 0x7F == 0x55 else { return }
-        resendRequests += 1
-        let from = UInt16(b[4]) << 8 | UInt16(b[5]), count = UInt16(b[6]) << 8 | UInt16(b[7])
-        for i in 0..<min(count, 128) {
-            if let packet = history[from &+ i] { control?.send(Data([0x80, 0xD6, 0x00, 0x01]) + packet, to: peer, port: controlPort) }
-        }
-    }
-
     // MARK: - Connexion (file `rtsp`)
 
     private func handshake(name: String) throws {
@@ -257,50 +347,64 @@ nonisolated final class AirPlay2Sender {
         channel = HAPChannel(secret: srp.K, salt: "Control-Salt",
                              incomingInfo: "Control-Read-Encryption-Key", outgoingInfo: "Control-Write-Encryption-Key")
 
-        // Sockets UDP : horloge, contrôle, audio
-        peer = try Self.address(host)
-        let ports: (UInt16, UInt16) = try queue.sync {
-            guard let t = UDPSocket(queue: queue), let c = UDPSocket(queue: queue), let a = UDPSocket(queue: queue) else {
-                throw Failure(errorDescription: "sockets UDP indisponibles")
-            }
-            t.onPacket = { [weak self] p, from in self?.answerTiming(p, from: from) }
-            c.onPacket = { [weak self] p, _ in self?.resend(p) }
-            timing = t; control = c; audio = a
-            return (t.port, c.port)
-        }
+        // Horloge PTP : l'enceinte en est le maître, on lit ses Follow_Up (notre identité n'est annoncée que dans le SETUP).
+        let clock = PTPClock.shared
+        try clock.add(peer: host)
+        peered = true
 
-        // SETUP de session
-        let id = (0..<6).map { _ in String(format: "%02X", UInt8.random(in: 0...255)) }.joined(separator: ":")
+        // SETUP de session, dans l'ordre et avec les champs de l'iPhone. Identifiant d'appareil stable, dérivé du nom.
+        var mac = Array(SHA256.hash(data: Data("SonosRelay/\(name)".utf8)).prefix(6))
+        mac[0] = (mac[0] | 0x02) & 0xFE
+        let id = mac.map { String(format: "%02X", $0) }.joined(separator: ":")
+        let correlation = UUID().uuidString
+        let peerInfo: [String: Any] = ["ID": correlation, "ClockID": NSNumber(value: clock.clockID), "DeviceType": 0,
+                                       "SupportsClockPortMatchingOverride": 1]
         let session = try plist(request("SETUP", url, body: Self.plistData([
             "deviceID": id, "macAddress": id, "sessionUUID": UUID().uuidString, "name": name,
-            "timingProtocol": "NTP", "timingPort": Int(ports.0),
+            "timingProtocol": "PTP", "timingPeerInfo": peerInfo, "timingPeerList": [peerInfo], "asyncPTPClockConfig": 1,
+            "groupUUID": UUID().uuidString, "sessionCorrelationUUID": correlation, "isMultiSelectAirPlay": 1,
+            "supportsGroupCohesion": 1, "groupContainsGroupLeader": 0, "senderSupportsRelay": 1, "statsCollectionEnabled": 0,
+            "updateSessionRequest": 0, "combinedGetInfoWithControlSetup": 1,
+            "model": "Mac14,2", "osName": "Mac OS X", "osVersion": "27.2.1", "sourceVersion": "1005.13.1",
         ]), type: "application/x-apple-binary-plist"))
         if let eventPort = (session["eventPort"] as? NSNumber)?.uint16Value, eventPort > 0 { openEvents(eventPort) }
+        _ = try request("RECORD", url)
+        let peers = try PropertyListSerialization.data(fromPropertyList: [me], format: .binary, options: 0)
+        _ = try request("SETPEERS", url, body: peers, type: "application/x-apple-binary-plist")
 
         // SETUP du flux
         let shk = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         let reply = try plist(request("SETUP", url, body: Self.plistData(["streams": [[
-            "type": 96, "ct": 2, "audioFormat": 0x40000, "audioMode": "default", "spf": Self.framesPerPacket, "sr": 44100,
-            "shk": shk, "controlPort": Int(ports.1), "isMedia": true, "latencyMin": 11025, "latencyMax": 88200,
+            "type": 103, "ct": 2, "audioFormat": 0x40000, "audioMode": "default", "spf": Self.framesPerPacket, "sr": 44100,
+            "shk": shk, "isMedia": true, "clientID": "com.apple.Music",
             "supportsDynamicStreamID": false, "streamConnectionID": Int(UInt32.random(in: 1...UInt32.max)),
         ] as [String: Any]]]), type: "application/x-apple-binary-plist"))
-        guard let stream = (reply["streams"] as? [[String: Any]])?.first, let dp = (stream["dataPort"] as? NSNumber)?.uint16Value,
-              let cp = (stream["controlPort"] as? NSNumber)?.uint16Value else {
-            throw Failure(errorDescription: "SETUP du flux sans ports")
+        guard let stream = (reply["streams"] as? [[String: Any]])?.first, let dp = (stream["dataPort"] as? NSNumber)?.uint16Value else {
+            throw Failure(errorDescription: "SETUP du flux sans port")
         }
-        _ = try request("RECORD", url)
+
+        // L'enceinte est maître d'horloge : l'ancre n'est acceptée que sur son horloge, dont on attend le premier Follow_Up.
+        for _ in 0..<80 where clock.master(of: host) == nil { Thread.sleep(forTimeInterval: 0.1) }
+        guard clock.master(of: host) != nil else { throw Failure(errorDescription: "l'enceinte n'envoie pas son horloge PTP") }
+        let start = nowRTP
+        var anchored = false
+        for attempt in 1...4 where !anchored {
+            do {
+                _ = try request("SETRATEANCHORTIME", url, body: anchorBody(rtp: start), type: "application/x-apple-binary-plist")
+                anchored = true
+            } catch {
+                if attempt == 4 { throw error }
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+        let data = try Self.connect(host, dp)
 
         queue.sync {
-            guard !stopped else { return }
+            guard !stopped else { Darwin.close(data); return }
             key = SymmetricKey(data: shk)
-            dataPort = dp; controlPort = cp
-            head = nowRTP
+            dataFD = data
+            head = start
             ready = true
-            let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now(), repeating: 1)
-            t.setEventHandler { [weak self] in self?.sendSync(first: false) }
-            t.resume()
-            sync = t
             drain()
         }
 
@@ -403,17 +507,6 @@ nonisolated final class AirPlay2Sender {
             throw Failure(errorDescription: "pas d'AirPlay à \(host):\(port)")
         }
         return s
-    }
-
-    /// Adresse IPv4 « mappée » IPv6, pour les sockets double pile.
-    private static func address(_ host: String) throws -> sockaddr_storage {
-        var storage = sockaddr_storage()
-        var a = sockaddr_in6()
-        a.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        a.sin6_family = sa_family_t(AF_INET6)
-        guard inet_pton(AF_INET6, "::ffff:\(host)", &a.sin6_addr) == 1 else { throw Failure(errorDescription: "adresse invalide \(host)") }
-        withUnsafeMutableBytes(of: &storage) { dst in withUnsafeBytes(of: a) { dst.copyMemory(from: $0) } }
-        return storage
     }
 }
 

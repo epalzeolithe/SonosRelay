@@ -1,4 +1,4 @@
-// Test de l'émetteur AirPlay 2 (mode R3) : 4 s de silence (ou d'un la 440 Hz discret avec --tone) vers une enceinte.
+// Test de l'émetteur AirPlay 2 (mode R3, flux « buffered » + horloge PTP) : 4 s de silence (ou d'un la 440 Hz discret avec --tone) vers une enceinte.
 //
 // cd SonosRelay/Engine && swiftc -O -o /tmp/test_sender SRP.swift SRPClient.swift HAPPairing.swift UDPSocket.swift \
 //   SonosClient.swift AirPlay2Sender.swift ../../Scripts/test_sender.swift
@@ -31,7 +31,7 @@ struct TestSender {
         }
         s.flush()
         try? await Task.sleep(for: .milliseconds(500))
-        print("Paquets envoyés : \(s.sentPackets), requêtes d'horloge : \(s.timingRequests), retransmissions demandées : \(s.resendRequests)")
+        print("Paquets envoyés : \(s.sentPackets)")
         s.stop()
         try? await Task.sleep(for: .seconds(1))
     }
